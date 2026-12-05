@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sprout Mocap Playbook</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical playbook a robotics team (or a newcomer) can follow and re-explain
+   IDEA a mocap stage sheet: steel panels, black ink, the red of reflective markers tracing the motion
+   PICTURE the five-station pipeline, human with markers -> skeleton -> retarget -> RL tracking -> Sprout
+   COLOUR white ground, steel #d5dbe0 panels, black ink, marker red #e8251a; night #16191c
+   TYPE Inter Tight 600/700 for heads, Inter for text
+   LAYOUT title + verdict across the top, pipeline full width beneath; sections below in two columns where they fit, stacked on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#16191c);--ink:light-dark(#0d0f11,#eef1f3);--mute:light-dark(#4a535b,#a9b2ba);--panel:light-dark(#d5dbe0,#23292e);--panel2:light-dark(#eef1f3,#1d2226);--line:light-dark(#b9c2c9,#39414a);--red:light-dark(#d81f14,#ff5a4f);--ok:light-dark(#0b7a43,#4fd08f);--warn:light-dark(#9a5b00,#f2b54a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,system-ui,sans-serif;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,5vw,50px);font-weight:700;text-wrap:balance;max-width:20ch}
+h2{font-size:clamp(24px,3vw,32px);font-weight:700;text-wrap:balance;margin-bottom:14px}
+h3{font-size:19px;font-weight:600;margin-bottom:6px}
+p{margin:0 0 12px;max-width:68ch}
+a{color:inherit;text-decoration-color:var(--red);text-underline-offset:3px}
+code{font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--panel2);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.top{background:var(--panel)}
+.verdict{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end;margin-bottom:28px}
+.lede{font-size:18px;margin:14px 0 0}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(8.5em,1fr));gap:10px}
+.fact{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.fact b{display:block;font:700 24px/1.1 "Inter Tight",Inter,sans-serif;white-space:nowrap}
+.fact span{font-size:13px;color:var(--mute)}
+.pipe{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;position:relative}
+.st{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 12px 14px;margin-right:22px;position:relative}
+.st:last-child{margin-right:0}
+.st:not(:last-child)::after{content:"";position:absolute;right:-20px;top:72px;border:9px solid transparent;border-left:14px solid var(--red)}
+.st svg{width:100%;height:auto;display:block;color:var(--ink)}
+.st .n{font:600 13px Inter,sans-serif;color:var(--red)}
+.st h3{font-size:17px;margin:4px 0}
+.st p{font-size:14px;margin:0;color:var(--mute)}
+.st .tool{display:block;margin-top:8px;font-size:13px;font-weight:600}
+.nav{display:flex;gap:6px 18px;flex-wrap:wrap;padding-top:22px;font-size:15px}
+.nav a{text-decoration:none;border-bottom:2px solid transparent;padding:6px 0}
+.nav a:hover{border-color:var(--red)}
+section{border-top:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{font:600 14px Inter,sans-serif;text-align:left;color:var(--mute);border-bottom:2px solid var(--ink);padding:8px 10px}
+td{border-bottom:1px solid var(--line);padding:10px;vertical-align:top}
+td.nw{white-space:nowrap}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.g{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.y{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.r{background:color-mix(in srgb,var(--red) 15%,transparent);color:var(--red)}
+.note{border-left:4px solid var(--red);background:var(--panel2);padding:12px 16px;border-radius:0 8px 8px 0;margin:16px 0;max-width:none}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:12px}
+.steps li{counter-increment:s;display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;background:var(--panel2);border-radius:10px;padding:14px}
+.steps li::before{content:"M" counter(s);font:700 20px "Inter Tight",sans-serif;color:var(--red)}
+.steps b{font-family:"Inter Tight",sans-serif}
+.where{font-size:13px;color:var(--mute);display:block;margin-top:4px}
+.formula{font:15px/1.5 ui-monospace,Menlo,monospace;background:var(--panel2);border-radius:8px;padding:14px 16px;overflow-x:auto;white-space:pre}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 18px;margin:0}
+dt{font-weight:600}dd{margin:0;color:var(--mute)}
+.foot{font-size:14px;color:var(--mute)}
+@media(max-width:900px){.pipe{grid-template-columns:minmax(0,1fr)}.st{margin:0 0 22px}.st:not(:last-child)::after{right:auto;left:50%;top:auto;bottom:-22px;border:9px solid transparent;border-top:14px solid var(--red);transform:translateX(-50%)}.st{display:grid;grid-template-columns:120px minmax(0,1fr);gap:4px 14px;align-items:center}.st svg{grid-row:span 4}.verdict{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:720px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:10px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);font-weight:600;color:var(--mute)}.stack td:empty{display:none}.st{grid-template-columns:88px minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}}
+</style>
+</head>
+<body>
+
+<header class="band top">
+ <div class="wrap">
+  <div class="verdict">
+   <div>
+    <h1>From human motion capture to a moving Sprout</h1>
+    <p class="lede"><b>Plan:</b> take human clips from <b>LAFAN1</b>, plus later your own phone video, and fit them to Sprout's body with <b>GMR</b>. Then train a <b>BeyondMimic-style tracking policy</b> with the PPO we already wrote, in our MuJoCo environment, on the Mac mini.</p>
+   </div>
+   <div class="facts" aria-label="Sprout facts">
+    <div class="fact"><b>1.1 m</b><span>Sprout height (human ≈ 1.75 m)</span></div>
+    <div class="fact"><b>×0.63</b><span>motion scale factor</span></div>
+    <div class="fact"><b>27</b><span>joints, 25 kg robot</span></div>
+    <div class="fact"><b>3.5–30</b><span>N·m torque limits</span></div>
+   </div>
+  </div>
+
+  <div class="pipe" role="list" aria-label="Five-stage pipeline from human motion to robot policy">
+   <div class="st" role="listitem">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="2" y="2" width="116" height="116" rx="8" fill="var(--panel2)"/><g stroke="currentColor" stroke-width="5" stroke-linecap="round" fill="none"><circle cx="60" cy="24" r="9"/><path d="M60 34v34M60 42l-20 14M60 42l22-10M60 68l-14 34M60 68l16 32"/></g><g fill="var(--red)"><circle cx="60" cy="24" r="4"/><circle cx="40" cy="56" r="4"/><circle cx="82" cy="32" r="4"/><circle cx="60" cy="50" r="4"/><circle cx="46" cy="102" r="4"/><circle cx="76" cy="100" r="4"/><circle cx="60" cy="68" r="4"/></g><g stroke="var(--red)" stroke-width="1.5" opacity=".6"><path d="M8 10l20 14M112 10l-20 14"/></g></svg>
+    <span class="n">Stage 1</span><h3>Capture</h3><p>Record a human moving, or download motion someone already recorded.</p><span class="tool">LAFAN1 · AMASS · phone video</span>
+   </div>
+   <div class="st" role="listitem">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="2" y="2" width="116" height="116" rx="8" fill="var(--panel2)"/><g stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round"><path d="M60 22v46M60 40l-18 12-4 16M60 40l20-8 12 6M60 68l-12 18-2 18M60 68l14 16 2 18"/></g><g fill="var(--bg)" stroke="currentColor" stroke-width="2"><circle cx="60" cy="22" r="5"/><circle cx="60" cy="40" r="4"/><circle cx="42" cy="52" r="4"/><circle cx="80" cy="32" r="4"/><circle cx="60" cy="68" r="4"/><circle cx="48" cy="86" r="4"/><circle cx="74" cy="84" r="4"/></g><text x="60" y="113" text-anchor="middle" font-size="11" fill="currentColor" font-family="Inter,sans-serif">joints + rotations</text></svg>
+    <span class="n">Stage 2</span><h3>Human skeleton</h3><p>The motion becomes a standard human skeleton: joint rotations for every frame.</p><span class="tool">BVH · SMPL-X</span>
+   </div>
+   <div class="st" role="listitem">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="2" y="2" width="116" height="116" rx="8" fill="var(--panel2)"/><g stroke="currentColor" stroke-width="2" fill="none" opacity=".35" stroke-dasharray="3 3"><path d="M40 12v44M40 26l-12 14M40 26l12 14M40 56l-8 30M40 56l8 30"/></g><g stroke="var(--red)" stroke-width="5" stroke-linecap="round" fill="none"><rect x="72" y="44" width="18" height="24" rx="4"/><path d="M76 68l-3 22M86 68l3 22M72 50l-8 10M90 50l8 10"/></g><rect x="74" y="34" width="14" height="9" rx="3" fill="var(--red)"/><path d="M50 74h14" stroke="currentColor" stroke-width="2" marker-end="url(#ah)"/><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs><text x="60" y="110" text-anchor="middle" font-size="11" fill="currentColor" font-family="Inter,sans-serif">scale 0.63 + IK</text></svg>
+    <span class="n">Stage 3</span><h3>Retarget</h3><p>Shrink it to Sprout's size and solve for Sprout's joint angles, respecting its limits.</p><span class="tool">GMR (MIT)</span>
+   </div>
+   <div class="st" role="listitem">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="2" y="2" width="116" height="116" rx="8" fill="var(--panel2)"/><path d="M12 100h96" stroke="currentColor" stroke-width="2"/><g stroke="currentColor" stroke-width="2" opacity=".35" fill="none" stroke-dasharray="3 3"><rect x="34" y="40" width="16" height="22" rx="4"/><path d="M38 62l-4 30M46 62l6 30"/></g><g stroke="var(--red)" stroke-width="4.5" stroke-linecap="round" fill="none"><rect x="38" y="42" width="16" height="22" rx="4"/><path d="M42 64l-3 34M50 64l8 34"/></g><polyline points="72,84 80,72 88,76 96,52 104,46" fill="none" stroke="currentColor" stroke-width="2.5"/><text x="88" y="38" text-anchor="middle" font-size="11" fill="currentColor" font-family="Inter,sans-serif">reward</text></svg>
+    <span class="n">Stage 4</span><h3>Train to track</h3><p>PPO learns to follow the reference while staying balanced under real physics.</p><span class="tool">our MuJoCo env + PPO</span>
+   </div>
+   <div class="st" role="listitem">
+    <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="2" y="2" width="116" height="116" rx="8" fill="var(--panel2)"/><path d="M12 104h96" stroke="currentColor" stroke-width="2"/><g stroke="currentColor" stroke-width="6" stroke-linecap="round" fill="none"><rect x="50" y="36" width="20" height="28" rx="5"/><path d="M55 64l-6 38M65 64l8 38M50 42l-14-10M70 42l12 14"/></g><rect x="52" y="24" width="16" height="10" rx="3" fill="currentColor"/><circle cx="36" cy="30" r="5" fill="var(--red)"/><rect x="84" y="14" width="28" height="18" rx="3" fill="none" stroke="var(--red)" stroke-width="2"/><text x="98" y="27" text-anchor="middle" font-size="9.5" fill="var(--red)" font-family="Inter,sans-serif" font-weight="600">ONNX</text></svg>
+    <span class="n">Stage 5</span><h3>Sprout policy</h3><p>A network that makes Sprout move like the human clip, exported for deployment.</p><span class="tool">video · eval · ONNX</span>
+   </div>
+  </div>
+
+  <nav class="nav" aria-label="Sections">
+   <a href="#papers">Papers</a><a href="#code">Open-source code</a><a href="#data">Motion data</a><a href="#fit">Which motions fit Sprout</a><a href="#mapping">Body mapping</a><a href="#reward">How tracking works</a><a href="#plan">Our plan</a><a href="#words">Glossary</a>
+  </nav>
+ </div>
+</header>
+
+<section id="papers" class="band"><div class="wrap">
+ <h2>Six papers explain the whole field</h2>
+ <p>Read them in this order. The first two explain the ideas; the rest are the current tools.</p>
+ <div class="scroll"><table class="stack">
+  <thead><tr><th>Year</th><th>Paper</th><th>What it contributes</th><th>Why it matters for us</th></tr></thead>
+  <tbody>
+   <tr><td class="nw">2018</td><td><a href="https://arxiv.org/abs/1804.02717">DeepMimic</a><br><small>Peng, Abbeel, Levine, van de Panne</small></td><td>RL with a reward for matching a reference clip, pose by pose. It also introduced early termination on falls and random starts inside the clip.</td><td>The core recipe. Our first tracking reward copies it.</td></tr>
+   <tr><td class="nw">2021</td><td><a href="https://arxiv.org/abs/2104.02180">AMP: Adversarial Motion Priors</a><br><small>Peng et al.</small></td><td>A discriminator rewards motion that <i>looks like</i> the dataset, without following one clip exactly.</td><td>Later step: natural-looking walking style on top of our velocity commands.</td></tr>
+   <tr><td class="nw">2019</td><td><a href="https://arxiv.org/abs/1904.03278">AMASS</a><br><small>Mahmood et al.</small></td><td>Unifies many mocap datasets into one body model (SMPL), 40+ hours of motion.</td><td>The largest motion library, but its license limits us. See Motion data.</td></tr>
+   <tr><td class="nw">2025</td><td><a href="https://arxiv.org/abs/2508.08241">BeyondMimic</a><br><small>Truong, Liao, Huang, Tevet, Liu, Sreenath</small></td><td>A whole-body tracking recipe that runs on real hardware: jumps with spins, sprinting, cartwheels. It then distills the policies into a diffusion controller.</td><td>Our reward and termination design follows its tracking part.</td></tr>
+   <tr><td class="nw">2025</td><td><a href="https://arxiv.org/abs/2510.02252">Retargeting Matters (GMR)</a><br><small>arXiv 2510.02252</small></td><td>Shows that bad retargeting (foot sliding, ground penetration) ruins tracking, and offers a fast, general retargeter.</td><td>The retargeting tool we will use for Sprout.</td></tr>
+   <tr><td class="nw">2026</td><td><a href="https://arxiv.org/abs/2601.22074">mjlab</a><br><small>Zakka, Liao, Yi, Le Lay, Sreenath, Abbeel</small></td><td>Isaac Lab's environment design on GPU MuJoCo, with a BeyondMimic-based tracking task.</td><td>Clean reference code for a MuJoCo tracking task (it needs an NVIDIA GPU to train).</td></tr>
+  </tbody>
+ </table></div>
+ <p class="note">Also worth knowing: <a href="https://arxiv.org/abs/2203.15103">AMP for legged robots</a> (Escontrela et al., 2022) found AMP gaits can use less energy than hand-tuned style rewards. <a href="https://arxiv.org/abs/2311.02496">LocoMuJoCo</a> is a MuJoCo imitation benchmark that retargets AMASS and LAFAN1 to many humanoids.</p>
+</div></section>
+
+<section id="code" class="band"><div class="wrap">
+ <h2>Use GMR for retargeting; write the tracking task in our own env</h2>
+ <div class="scroll"><table class="stack">
+  <thead><tr><th>Project</th><th>What it does</th><th>License</th><th>Runs on our machines?</th><th>Role for us</th></tr></thead>
+  <tbody>
+   <tr><td><a href="https://github.com/YanjieZe/GMR">GMR</a></td><td>Human motion (BVH, SMPL-X, GVHMR video output, OptiTrack/Xsens exports) to humanoid joint angles. You add a robot from its MJCF plus a human-to-robot body map.</td><td>MIT</td><td><span class="tag g">Yes, CPU</span></td><td>Main retargeting tool</td></tr>
+   <tr><td><a href="https://github.com/mujocolab/mjlab">mjlab</a></td><td>GPU MuJoCo training framework with velocity and motion-tracking tasks for Unitree G1.</td><td>Apache-2.0</td><td><span class="tag y">Read only</span> needs an NVIDIA GPU</td><td>Reference for the reward and observation design</td></tr>
+   <tr><td><a href="https://beyondmimic.github.io/">BeyondMimic / whole_body_tracking</a></td><td>The paper's tracking code, built on Isaac Lab.</td><td>see repo</td><td><span class="tag y">Read only</span> Isaac Lab + RTX GPU</td><td>Reference implementation</td></tr>
+   <tr><td><a href="https://github.com/robfiras/loco-mujoco">LocoMuJoCo</a></td><td>MuJoCo imitation benchmark with retargeted datasets for 9 humanoids.</td><td>MIT</td><td><span class="tag g">Yes</span></td><td>Compare against its retargeting results; baseline ideas</td></tr>
+   <tr><td><a href="https://github.com/zju3dv/GVHMR">GVHMR</a></td><td>Ordinary phone video to 3D human motion, aligned to gravity and ground. GMR reads its output directly.</td><td>see repo</td><td><span class="tag y">Slow on CPU</span> fine for short clips</td><td>Stage M5: your own motions</td></tr>
+   <tr><td>GEM-X (NVIDIA)</td><td>Newer video-to-motion with body, hands and face; includes a G1 retarget option.</td><td>Apache-2.0 code, NVIDIA model license</td><td><span class="tag y">Check GPU needs</span></td><td>Alternative to GVHMR</td></tr>
+  </tbody>
+ </table></div>
+ <p>BeyondMimic and mjlab need NVIDIA GPUs, so we read their designs and build the same tracking reward into <code>sprout_rl/env.py</code>. Our PPO and the 7-worker CPU vector env are already proven: the walk policy survives 96.9% of pushed, randomized 20 s episodes.</p>
+</div></section>
+
+<section id="data" class="band"><div class="wrap two">
+ <div>
+  <h2>Pick motion data by license first</h2>
+  <p>The repo is public, so the license decides what we may put in it. The rule: <b>commit scripts, not motion files</b>. Anyone can download the data and run our retargeting script.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Dataset</th><th>Format</th><th>License</th><th>Verdict</th></tr></thead>
+   <tbody>
+    <tr><td><a href="https://github.com/ubisoft/ubisoft-laforge-animation-dataset">LAFAN1</a> (Ubisoft La Forge)</td><td>BVH</td><td>CC BY-NC-ND 4.0</td><td><span class="tag g">Start here</span> walking, dance, everyday moves; GMR reads it directly. Do not publish retargeted clips (no derivatives).</td></tr>
+    <tr><td><a href="https://amass.is.tue.mpg.de/">AMASS</a></td><td>SMPL-X</td><td>Non-commercial research; registration</td><td><span class="tag y">Later</span> huge variety; never redistribute it.</td></tr>
+    <tr><td><a href="http://mocap.cs.cmu.edu/">CMU Mocap</a></td><td>BVH / ASF</td><td>Free to use per CMU's site; check terms before use</td><td><span class="tag y">Optional</span> older and noisier.</td></tr>
+    <tr><td>Your own phone video</td><td>MP4 → GVHMR</td><td>Yours</td><td><span class="tag g">Best for the portfolio</span> the only motion you can publish freely, and the most memorable demo.</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+ <div id="fit">
+  <h2>Which motions fit Sprout</h2>
+  <p>Sprout is 1.1 m tall with a <b>pitch-only ankle</b> (no ankle roll), a yaw-only waist and 3.5 N·m wrist motors. So choose calm motions first. Anything airborne or on the floor comes last, or never.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Motion</th><th>Fit</th><th>Why</th></tr></thead>
+   <tbody>
+    <tr><td>Walking, turning, stopping</td><td><span class="tag g">First</span></td><td>Same skills as our walk policy, now with a human style.</td></tr>
+    <tr><td>Arm gestures, waving, pointing</td><td><span class="tag g">First</span></td><td>Legs just balance; easy to see that it matches.</td></tr>
+    <tr><td>Slow dance, side steps</td><td><span class="tag g">Second</span></td><td>A crowd-pleasing demo; needs good foot contacts.</td></tr>
+    <tr><td>Jogging, small kicks</td><td><span class="tag y">Later</span></td><td>Short flight phases; near the hip and knee torque limits.</td></tr>
+    <tr><td>Jumps, spins, cartwheels</td><td><span class="tag r">Avoid</span></td><td>Beyond 30 N·m at Sprout's mass; no ankle roll to recover.</td></tr>
+    <tr><td>Falls, crawling, floor work</td><td><span class="tag r">Avoid</span></td><td>Needs body contact the walk model treats as failure.</td></tr>
+   </tbody>
+  </table></div>
+ </div>
+</div></section>
+
+<section id="mapping" class="band"><div class="wrap two">
+ <div>
+  <h2>Retargeting is a body map plus inverse kinematics</h2>
+  <p>GMR asks for one thing per robot: which human body matches which robot link. For each frame it scales the human by 0.63 and then solves inverse kinematics (IK): it finds Sprout joint angles that put Sprout's links where the human's were, within joint limits.</p>
+  <p>Then we check the result kinematically before any training:</p>
+  <ul>
+   <li>feet don't slide while in contact;</li>
+   <li>no foot goes through the floor;</li>
+   <li>no joint sits at its limit for long.</li>
+  </ul>
+  <p class="note">The GMR paper's main lesson: retargeting errors look small but make tracking fail. Fix the clip before blaming the RL.</p>
+ </div>
+ <div class="scroll"><table>
+  <thead><tr><th>Human body</th><th>Sprout link (from robot.xml)</th></tr></thead>
+  <tbody>
+   <tr><td>Pelvis (root)</td><td><code>pelvis_link</code></td></tr>
+   <tr><td>Spine / chest</td><td><code>torso_link</code></td></tr>
+   <tr><td>Head</td><td><code>head_link</code></td></tr>
+   <tr><td>Hip</td><td><code>left/right_femur_upper_link</code></td></tr>
+   <tr><td>Knee</td><td><code>left/right_tibia_link</code></td></tr>
+   <tr><td>Ankle</td><td><code>left/right_foot_link</code></td></tr>
+   <tr><td>Toe</td><td><code>left/right_toe_link</code></td></tr>
+   <tr><td>Shoulder</td><td><code>left/right_humerus_upper_link</code></td></tr>
+   <tr><td>Elbow</td><td><code>left/right_radius_link</code></td></tr>
+   <tr><td>Wrist / hand</td><td><code>left/right_wrist_link</code></td></tr>
+  </tbody>
+ </table></div>
+</div></section>
+
+<section id="reward" class="band"><div class="wrap two">
+ <div>
+  <h2>Tracking turns "copy this clip" into a score</h2>
+  <p>At each moment the environment knows where every Sprout link <i>should</i> be, from the retargeted clip, and where it <i>is</i>, from physics. Each error goes into an exponential, so a perfect match scores 1 and a large miss scores near 0. PPO raises the total score.</p>
+  <p>The policy sees its own sensors plus the next reference frames. Episodes start at random points in the clip. They end when the torso drifts too far from the reference. BeyondMimic also samples hard parts of the clip more often.</p>
+ </div>
+ <div>
+<div class="formula">r_t =  w1 · exp(−|p_torso − p̂_torso|² / σ1²)    torso position
+     + w2 · exp(−|θ_torso ⊖ θ̂_torso|² / σ2²)   torso orientation
+     + w3 · exp(−Σ|p_body − p̂_body|² / σ3²)    every link position
+     + w4 · exp(−Σ|v_body − v̂_body|² / σ4²)    link velocities
+     − w5 · |a_t − a_t−1|²                    smooth actions
+
+(p̂, θ̂, v̂ = retargeted reference;  σ = tolerance)</div>
+  <p class="foot">The same PPO, workers and randomization as the walk task. Only the observations, rewards and resets change.</p>
+ </div>
+</div></section>
+
+<section id="plan" class="band"><div class="wrap">
+ <h2>Five milestones, each with something to show</h2>
+ <ol class="steps">
+  <li><div><b>Retarget three LAFAN1 clips to Sprout with GMR.</b> Add Sprout's MJCF and the body map above to GMR, and retarget one walk, one wave/gesture and one slow dance. <span class="where">Laptop · deliverable: side-by-side video of the human skeleton and Sprout replaying the clip</span></div></li>
+  <li><div><b>Check the clips kinematically.</b> A script reports foot slide (cm), floor penetration, joint-limit time and peak joint speed against Sprout's limits; bad frames get fixed or trimmed. <span class="where">Laptop · deliverable: clip report table</span></div></li>
+  <li><div><b>Build the tracking task.</b> A <code>SproutTrackEnv</code> next to the walk env: reference frames in the observation, the reward above, random start times and drift termination. Train one clip at a time. <span class="where">Mac mini, training in tmux · deliverable: training curves</span></div></li>
+  <li><div><b>Evaluate it like a lab would.</b> Mean per-joint position error, torso tracking error and survival under randomization and pushes, plus a video of the reference and the policy overlaid. <span class="where">Laptop · deliverable: results table + GIF in the README</span></div></li>
+  <li><div><b>Make Sprout copy you.</b> Record yourself on a phone, run GVHMR, retarget with GMR and train. This is the only motion you can publish freely, and the demo people remember. <span class="where">Mac mini · deliverable: "me vs Sprout" video</span></div></li>
+ </ol>
+</div></section>
+
+<section id="words" class="band"><div class="wrap">
+ <h2>Words you'll hear, in one line each</h2>
+ <dl>
+  <dt>Motion capture (mocap)</dt><dd>Recording how a body moves, using markers and cameras, body-worn sensors, or AI on plain video.</dd>
+  <dt>BVH / SMPL-X</dt><dd>Two common file formats for human motion: a joint hierarchy with rotations per frame, and a parametric 3D body model.</dd>
+  <dt>Retargeting</dt><dd>Converting motion from one body (a human) to another (Sprout) with different sizes and joints.</dd>
+  <dt>Inverse kinematics (IK)</dt><dd>Solving for the joint angles that put chosen links at chosen positions.</dd>
+  <dt>Tracking policy</dt><dd>A neural network trained with RL to follow a reference motion under real physics without falling.</dd>
+  <dt>AMP</dt><dd>Learning a motion <i>style</i> from data with a discriminator, rather than copying one clip frame by frame.</dd>
+  <dt>Domain randomization</dt><dd>Varying friction, mass and motor strength in simulation so the policy also works on a real robot.</dd>
+  <dt>Sim-to-real</dt><dd>Moving a policy trained in simulation onto hardware.</dd>
+ </dl>
+ <p class="foot" style="margin-top:28px">Robot facts are measured from the fauna-lab MJCF (robot model © Amazon.com, Inc. or its affiliates, CC BY 4.0). Licenses were checked in December 2026; recheck each project's license file before publishing. Not affiliated with Fauna Robotics.</p>
+</div></section>
+
+<script>{new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true});for(const c of document.querySelectorAll('.stack td')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}</script>
+</body>
+</html>
