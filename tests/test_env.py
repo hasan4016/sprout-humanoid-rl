@@ -1,0 +1,93 @@
+import mujoco
+import numpy as np
+import pytest
+
+from sprout_rl import robot
+from sprout_rl.env import NUM_OBS, NUM_PRIV_OBS, EnvConfig, SproutWalkEnv, build_model, quat_rotate_inverse
+
+
+@pytest.fixture(scope="module")
+def env():
+    return SproutWalkEnv(EnvConfig(num_envs=4, init_random_episode_time=False), seed=0)
+
+
+def test_model_matches_robot_description():
+    m = build_model()
+    assert m.nu == len(robot.JOINT_NAMES)
+    assert np.allclose(m.actuator_forcerange[:, 1], robot.effort_limits())
+    assert m.opt.timestep == pytest.approx(0.005)
+
+
+def test_pd_actuator_holds_target():
+    m = build_model()
+    d = mujoco.MjData(m)
+    d.qpos[2] = 2.0  # in the air, nothing touches the ground
+    m.opt.gravity[:] = 0
+    d.ctrl[:] = robot.default_pose()
+    for _ in range(400):
+        mujoco.mj_step(m, d)
+    assert np.allclose(d.qpos[7:], robot.default_pose(), atol=2e-2)
+
+
+def test_quat_rotate_inverse_matches_mujoco():
+    rng = np.random.default_rng(0)
+    q = rng.normal(size=(16, 4))
+    q /= np.linalg.norm(q, axis=1, keepdims=True)
+    v = rng.normal(size=(16, 3))
+    ref = np.zeros_like(v)
+    for i in range(16):
+        qi = np.zeros(4)
+        mujoco.mju_negQuat(qi, q[i])
+        mujoco.mju_rotVecQuat(ref[i], v[i], qi)
+    assert np.allclose(quat_rotate_inverse(q, v), ref, atol=1e-9)
+
+
+def test_shapes_and_finite(env):
+    obs, priv = env.reset_all()
+    assert obs.shape == (4, NUM_OBS) and priv.shape == (4, NUM_PRIV_OBS)
+    for _ in range(20):
+        obs, priv, r, done, info = env.step(np.zeros((4, env.num_actions)))
+        assert np.isfinite(obs).all() and np.isfinite(priv).all() and np.isfinite(r).all()
+        assert done.dtype == bool and info["time_outs"].shape == (4,)
+
+
+def test_standing_start_has_ground_contact(env):
+    env.reset_all()
+    for _ in range(10):
+        env.step(np.zeros((4, env.num_actions)))
+    assert env.contact.any(axis=1).all()
+    assert (env.base_pos[:, 2] > 0.55).all()
+
+
+def test_set_commands_appears_in_obs(env):
+    env.set_commands(np.array([[0.7, -0.2, 0.3]]))
+    obs, _ = env.get_obs()
+    assert np.allclose(obs[:, :3], [0.7, -0.2, 0.3])
+    env.cmd_timer[:] = 0  # back to random commands
+
+
+def test_fall_terminates():
+    e = SproutWalkEnv(EnvConfig(num_envs=2, init_random_episode_time=False, randomize=False, push_vel=0), seed=1)
+    for d in e.datas:
+        d.qvel[0] = 3.0  # shove it over
+    terminated = False
+    for _ in range(200):
+        *_, done, info = e.step(np.zeros((2, e.num_actions)))
+        terminated |= bool((done & ~info["time_outs"]).any())
+    assert terminated
+
+
+def test_timeout_is_truncation():
+    e = SproutWalkEnv(EnvConfig(num_envs=1, episode_length_s=0.1, init_random_episode_time=False,
+                                randomize=False, push_vel=0), seed=0)
+    for _ in range(4):
+        *_, done, info = e.step(np.zeros((1, e.num_actions)))
+    *_, done, info = e.step(np.zeros((1, e.num_actions)))
+    assert done[0] and info["time_outs"][0]
+
+
+def test_config_rejects_unknown_keys():
+    with pytest.raises(ValueError):
+        EnvConfig.from_dict({"not_a_key": 1})
+    cfg = EnvConfig.from_dict({"rewards": {"feet_slip": -1.0}})
+    assert cfg.rewards["feet_slip"] == -1.0 and "tracking_lin_vel" in cfg.rewards

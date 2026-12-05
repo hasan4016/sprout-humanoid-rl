@@ -1,0 +1,32 @@
+# Motion tracking: Sprout imitates a retargeted LAFAN1 walk (BeyondMimic-style rewards).
+# Tuned for the Mac mini M4 (9 workers x 56 robots). On a 4-core laptop use --num-workers 3.
+# Clips come from retarget/ (data/ is git-ignored; LAFAN1-derived motion must not be published).
+task: track
+seed: 1
+num_workers: 9
+max_iterations: 6000
+save_interval: 100
+log_dir: logs
+run_name: track_walk
+device: cpu
+torch_threads: 1
+learn_threads: 4
+
+env:
+  num_envs: 56
+  motions: [data/retargeted/walk.npz]
+  episode_length_s: 10.0
+  action_scale: 0.25
+  push_vel: 0.3
+  adaptive_sampling: true
+  rewards: {}              # override weights, e.g. {action_rate: -0.05}
+
+ppo:
+  num_steps_per_env: 24
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 1.0e-3
+  entropy_coef: 0.005
+  gamma: 0.99
+  actor_hidden_dims: [256, 256, 128]
+  critic_hidden_dims: [256, 256, 128]

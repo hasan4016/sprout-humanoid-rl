@@ -1,0 +1,11 @@
+third_party/
+.venv/
+logs/
+runs/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+videos/*.mp4
+!videos/demo.mp4
+data/

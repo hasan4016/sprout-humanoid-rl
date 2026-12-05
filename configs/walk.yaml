@@ -1,0 +1,32 @@
+# Velocity-tracking walk for Sprout on flat ground (MuJoCo, CPU).
+# Total robots = num_workers * env.num_envs. Set num_workers to (CPU cores - 1).
+seed: 1
+num_workers: 7
+max_iterations: 3000
+save_interval: 100
+log_dir: logs
+run_name: walk
+device: cpu        # "cuda" if you have an NVIDIA GPU; physics stays on CPU either way
+torch_threads: 1    # torch threads while collecting
+learn_threads: 4    # torch threads during the PPO update (workers are idle then)
+
+env:
+  num_envs: 32               # robots per worker process
+  episode_length_s: 20.0
+  cmd_vx: [-0.5, 1.0]
+  cmd_vy: [-0.4, 0.4]
+  cmd_wz: [-1.0, 1.0]
+  gait_period: 0.7
+  swing_height: 0.08
+  base_height_target: 0.62
+  push_vel: 0.5
+  rewards: {}                # override individual weights here, e.g. {feet_slip: -0.5}
+
+ppo:
+  num_steps_per_env: 24
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 1.0e-3
+  entropy_coef: 0.005
+  actor_hidden_dims: [256, 128, 64]
+  critic_hidden_dims: [256, 128, 64]
