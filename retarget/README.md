@@ -64,3 +64,40 @@ A clip goes to training only if [check_clip.py](check_clip.py) passes it:
 | lowest foot point | > −2 cm (penetration) |
 | frames with a joint at its limit | < 10% |
 | peak joint speed (p99) | < 80% of the motor's speed limit |
+| peak joint speed (worst single frame) | < 150% of the motor's speed limit; catches one-frame IK jumps that a percentile hides |
+
+The report also prints a **contact slide** column: the speed of the heel, sole and toe points
+while they touch the floor. The ankle-based slide check over-penalizes actors who roll heel to toe
+(the ankle moves while the heel or toe stays planted), so for 100STYLE clips were selected by contact
+slide. The LAFAN1 walk, which trained to 100% completion, measures 22 cm/s on it.
+
+## 100STYLE (shareable data)
+
+[100STYLE](https://doi.org/10.1145/3522618) (Mason, Starke, Komura 2022; **CC BY 4.0**) is one
+actor walking in 100 styles, at 60 fps. Unlike LAFAN1, videos and clips derived from it may be
+published with attribution.
+
+```bash
+# fetch only the files you need (reads the 1.5 GB zip's index over HTTP ranges, then just those files)
+.venv/bin/python retarget/fetch_100style.py --list
+.venv/bin/python retarget/fetch_100style.py Neutral_FW Elated_FW March_FW
+
+# retarget 20 s of forward walking (FW) per style, skipping the first 2 s after the dataset's frame cut
+MUJOCO_GL=egl .venv-gmr/bin/python retarget/style100_to_sprout.py Neutral_FW --seconds 20 --video
+MUJOCO_GL=egl .venv-gmr/bin/python retarget/style100_to_sprout.py March_FW --skip 5 --seconds 20
+```
+
+[style100_to_sprout.py](style100_to_sprout.py) reuses the LAFAN1 pipeline with four differences:
+
+| Difference | Why |
+|---|---|
+| Bones renamed while loading (`LeftHip` → `LeftUpLeg`, `Chest4` → `Spine2`, ...) | Same skeleton structure, different names; the LAFAN1 body map and IK weights then apply unchanged |
+| Calibration on the BVH rest pose (all rotations zero), lifted to the planted-foot ankle height | 100STYLE clips don't start in a T-pose, but the rest pose is one |
+| IK seeded with both elbows bent 30° the correct way | From a straight arm the solver can fold an elbow backwards onto its stop and stay there |
+| IK converged on frame 0 (50 solves) before recording | GMR caps the iterations per frame; from the zero pose frame 0 was left half-solved and frame 1 snapped (Zombie's arms: 44 rad/s) |
+| Ankle angles low-pass filtered (σ = 33 ms) | Toe-orientation jitter otherwise drives the ankles past the motor speed limit. Only the ankles: smoothing hip and knee makes planted feet slide. |
+
+Selected for training (20 s each, see [configs/track_styles.yaml](../configs/track_styles.yaml)):
+neutral, elated, march, highknees, strutting, robot, zombie, aeroplane, akimbo. Rejected: penguin
+(shuffling feet), wildarms (shoulders at their limit, heavy slide), old (neck at its limit), proud
+(borderline slide).

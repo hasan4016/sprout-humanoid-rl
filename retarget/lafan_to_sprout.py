@@ -115,11 +115,11 @@ def build_config(model, tpose: dict) -> dict:
     }
 
 
-def register_sprout():
+def register_sprout(config_path: Path = CONFIG_PATH):
     import general_motion_retargeting.params as P
 
     P.ROBOT_XML_DICT[ROBOT] = SCENE
-    P.IK_CONFIG_DICT.setdefault("bvh_lafan1", {})[ROBOT] = CONFIG_PATH
+    P.IK_CONFIG_DICT.setdefault("bvh_lafan1", {})[ROBOT] = config_path
     P.ROBOT_BASE_DICT[ROBOT] = "torso_link"
     P.VIEWER_CAM_DISTANCE_DICT[ROBOT] = 2.0
 

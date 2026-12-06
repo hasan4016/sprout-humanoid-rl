@@ -5,10 +5,14 @@
 
 Checks, per clip:
   foot slide    horizontal ankle speed while the foot is in stance (ankle at its lowest level)
+  contact slide horizontal speed of heel/sole/toe points while they touch the floor (informational:
+                unlike the ankle measure it is not inflated by heel-to-toe rolling)
   penetration   how far the lowest foot point goes below the floor
   joint limits  share of frames with any joint within 2% of its range end
-  joint speed   peak joint speed relative to the motor's speed limit
-A clip passes when slide p95 < 10 cm/s, penetration > -2 cm, limit share < 10%, speed < 80% of limit.
+  joint speed   joint speed relative to the motor's speed limit: the 99th percentile, and the single
+                worst frame (a one-frame jump, e.g. an IK branch flip, hides in a percentile)
+A clip passes when slide p95 < 10 cm/s, penetration > -2 cm, limit share < 10%, speed p99 < 80% of
+limit and speed max < 150% of limit.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from sprout_rl import robot  # noqa: E402
 
 FOOT_POINTS = {"left": ("left_sole_link", "left_toe_link", "left_heel_link"),
                "right": ("right_sole_link", "right_toe_link", "right_heel_link")}
-THRESH = {"slide_p95": 10.0, "penetration": -2.0, "limit_share": 10.0, "speed_ratio": 0.8}
+THRESH = {"slide_p95": 10.0, "penetration": -2.0, "limit_share": 10.0, "speed_ratio": 0.8, "speed_max": 1.5}
 
 
 def velocity_limits() -> np.ndarray:
@@ -62,6 +66,12 @@ def analyse_arrays(name: str, fps: float, root_pos, root_quat, q) -> dict:
         minz = min(minz, p[:, :, 2].min())
     slide = np.concatenate(slides) * 100
 
+    # contact slide: each heel/sole/toe point, while it is within 1 cm of the floor in two frames
+    allp = np.concatenate(list(pts.values()), axis=1)  # (T, 6, 3)
+    floor = np.percentile(allp[:, :, 2].min(1), 5)
+    on = (allp[1:, :, 2] < floor + 0.01) & (allp[:-1, :, 2] < floor + 0.01)
+    cslide = (np.linalg.norm(np.diff(allp[:, :, :2], axis=0), axis=-1) * fps)[on] * 100
+
     lo, hi = m.jnt_range[1:, 0], m.jnt_range[1:, 1]
     margin = 0.02 * (hi - lo)
     at_limit = (q < lo + margin) | (q > hi - margin)
@@ -72,13 +82,16 @@ def analyse_arrays(name: str, fps: float, root_pos, root_quat, q) -> dict:
     dq = np.abs(np.diff(q, axis=0)) * fps
     ratio = dq / velocity_limits()
     speed = np.percentile(ratio.max(1), 99)
+    speed_max = ratio.max()
     worst_speed = robot.JOINT_NAMES[int(np.argmax(ratio.max(0)))]
 
     rep = {"clip": name, "seconds": T / fps, "slide_p95": float(np.percentile(slide, 95)) if slide.size else 0.0,
+           "contact_slide_p95": float(np.percentile(cslide, 95)) if cslide.size else 0.0,
            "penetration": float(minz * 100), "limit_share": float(share), "worst_limit_joint": worst_limit,
-           "speed_ratio": float(speed), "worst_speed_joint": worst_speed}
+           "speed_ratio": float(speed), "speed_max": float(speed_max), "worst_speed_joint": worst_speed}
     rep["pass"] = (rep["slide_p95"] < THRESH["slide_p95"] and rep["penetration"] > THRESH["penetration"]
-                   and rep["limit_share"] < THRESH["limit_share"] and rep["speed_ratio"] < THRESH["speed_ratio"])
+                   and rep["limit_share"] < THRESH["limit_share"] and rep["speed_ratio"] < THRESH["speed_ratio"]
+                   and rep["speed_max"] < THRESH["speed_max"])
     return rep
 
 
@@ -111,12 +124,14 @@ def main():
     paths = [Path(p) for p in args]
     if not paths:
         sys.exit(__doc__)
-    print(f"{'clip':28s} {'len s':>6s} {'slide p95':>10s} {'min foot':>9s} {'at limit':>9s} {'speed p99':>10s}  result")
-    print(f"{'':28s} {'':>6s} {'cm/s':>10s} {'cm':>9s} {'% frames':>9s} {'x limit':>10s}")
+    print(f"{'clip':28s} {'len s':>6s} {'slide p95':>10s} {'contact p95':>12s} {'min foot':>9s} {'at limit':>9s} "
+          f"{'speed p99':>10s} {'speed max':>10s}  result")
+    print(f"{'':28s} {'':>6s} {'cm/s':>10s} {'cm/s':>12s} {'cm':>9s} {'% frames':>9s} {'x limit':>10s} {'x limit':>10s}")
     for p in paths:
         r = analyse(p)
-        print(f"{r['clip']:28s} {r['seconds']:6.1f} {r['slide_p95']:10.1f} {r['penetration']:9.1f} "
-              f"{r['limit_share']:9.1f} {r['speed_ratio']:10.2f}  {'PASS' if r['pass'] else 'FIX'}"
+        print(f"{r['clip']:28s} {r['seconds']:6.1f} {r['slide_p95']:10.1f} {r['contact_slide_p95']:12.1f} "
+              f"{r['penetration']:9.1f} "
+              f"{r['limit_share']:9.1f} {r['speed_ratio']:10.2f} {r['speed_max']:10.2f}  {'PASS' if r['pass'] else 'FIX'}"
               f"   (limit: {r['worst_limit_joint']}, speed: {r['worst_speed_joint']})")
 
 
