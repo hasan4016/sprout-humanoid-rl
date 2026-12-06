@@ -1,195 +1,252 @@
-# sprout-rl: teaching the Sprout humanoid to walk with PPO in MuJoCo
+# Sprout Humanoid RL: Locomotion and Human Motion Imitation in MuJoCo
+
+[![tests](https://github.com/hasan4016/sprout-humanoid-rl/actions/workflows/ci.yml/badge.svg)](https://github.com/hasan4016/sprout-humanoid-rl/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![MuJoCo](https://img.shields.io/badge/MuJoCo-3.x-orange)
+![PyTorch](https://img.shields.io/badge/PyTorch-CPU-ee4c2c)
+![License](https://img.shields.io/badge/code-MIT-green)
+
+![One policy imitating 9 human walking styles](media/track_styles.gif)
+
+*One neural-network policy controls the simulated Sprout humanoid (solid) as it imitates nine
+human walking styles from motion capture (blue reference). Full video: [media/track_styles.mp4](media/track_styles.mp4).*
+
+This repository is an end-to-end reinforcement-learning pipeline for
+[Fauna Robotics' Sprout](https://github.com/Fauna-Robotics/fauna-lab) humanoid (27 joints, 25 kg),
+built in **MuJoCo** with a **PPO implementation written from scratch in PyTorch**. It teaches the
+robot two skills:
+
+1. **Locomotion:** walk at a commanded velocity (forward, backward, sideways, turning) and stay
+   up under random pushes.
+2. **Motion imitation:** reproduce human motion-capture clips with the robot's whole body, in the
+   style of [BeyondMimic](https://arxiv.org/abs/2508.08241). The pipeline goes from raw mocap,
+   through retargeting and data-quality checks, to a physics-based tracking policy.
+
+Everything trains on a **CPU**: a 4-core laptop or a Mac mini M4. There's no GPU or Isaac Sim
+dependency.
+
+## Results at a glance
+
+| Skill | Result | Training cost |
+|---|---|---|
+| Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **23 min** (Mac mini M4) |
+| Imitating one human walk (30 s clip) | **100%** clip completion; 4.6° joint error, 2.8 cm body-position error | 73M steps, 57 min |
+| Imitating **9 walking styles with one policy** | **96%** clip completion over 20 s clips (8 of 9 styles at 100%); 4.3° joint error, 3.2 cm body-position error. 88% with randomized physics and pushes | 139M steps, **2 h 10 min** (Mac mini M4) |
+
+Every number comes from separate evaluation runs, not training curves: fresh robots with fixed
+seeds, and for imitation the whole clip played from its first frame. The evaluation scripts are
+in [scripts/](scripts/).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph data [Motion data]
+        A[Human mocap<br/>BVH] --> B[Retargeting<br/>IK scaled to Sprout]
+        B --> C[Quality gate<br/>foot slide, joint limits,<br/>motor speed]
+    end
+    C --> D[Motion library<br/>50 Hz references,<br/>body poses, velocities]
+    subgraph rl [Reinforcement learning]
+        E[Batched MuJoCo env<br/>504 robots, 200 Hz physics] <--> F[PPO from scratch<br/>asymmetric actor-critic]
+    end
+    D --> E
+    F --> G[Policy export<br/>ONNX / TorchScript]
+```
+
+| Component | What it does |
+|---|---|
+| [sprout_rl/env.py](sprout_rl/env.py) | Batched walking task. Many robots share one `MjModel`; physics at 200 Hz, policy at 50 Hz. PD position actuators match fauna-lab's motor gains and torque limits. |
+| [sprout_rl/track_env.py](sprout_rl/track_env.py) | Motion-imitation task: BeyondMimic-style rewards on 15 body poses, residual actions on top of the reference, adaptive start sampling. |
+| [sprout_rl/ppo.py](sprout_rl/ppo.py) | PPO: GAE, clipped surrogate and value losses, KL-adaptive learning rate with a configurable floor, running observation normalization, asymmetric actor-critic. |
+| [sprout_rl/vec_env.py](sprout_rl/vec_env.py) | Multi-process rollouts, one worker per CPU core (about 16k env-steps/s on a Mac mini M4). |
+| [retarget/](retarget/) | Human mocap → Sprout joint trajectories with [GMR](https://github.com/YanjieZe/GMR), automatic calibration, data-quality report. |
+| [scripts/](scripts/) | Train, evaluate, live viewer, "watch it learn" videos, video wall, ONNX export. |
+
+## Skill 1: velocity-command walking
 
 ![Sprout walking in MuJoCo](media/demo.gif)
 
-*Policy trained from scratch for 25M steps (about 75 min on a 4-core laptop CPU): forward, faster, turning, sidestepping. Full video: [media/demo.mp4](media/demo.mp4).*
+The policy sees only signals a real robot can measure: IMU angular velocity, gravity direction,
+joint positions and velocities, its last action and a gait clock. The critic also gets privileged
+simulator state during training, such as true velocity, friction and contacts. That's asymmetric
+actor-critic, a standard sim-to-real technique.
 
-A from-scratch reinforcement-learning pipeline that trains a velocity-following walking policy for
-[Fauna Robotics' Sprout](https://github.com/Fauna-Robotics/fauna-lab) humanoid in **MuJoCo**, using
-a **PPO implementation written from scratch in PyTorch**. It trains on a laptop CPU, with no GPU
-or Isaac Sim needed.
-
-The official [fauna-lab](https://github.com/Fauna-Robotics/fauna-lab) trains Sprout in NVIDIA Isaac
-Lab and needs an RTX GPU. This project ports the walking task to MuJoCo. It uses the same robot
-model, PD gains, per-motor torque limits, rotor inertia, default pose and control rate as
-fauna-lab's `walk` config. The environment, vectorization, PPO, evaluation and export are written
-here from scratch.
-
-## Highlights
-
-- **Batched MuJoCo environment** ([sprout_rl/env.py](sprout_rl/env.py)): N robots per process sharing one
-  `MjModel`. Physics runs at 200 Hz and the policy at 50 Hz. MuJoCo position actuators reproduce
-  fauna-lab's PD drives (Kp 32.5, Kd 1.0, 3.5–30 N·m limits), with implicit integration.
-- **Multi-process rollout** ([sprout_rl/vec_env.py](sprout_rl/vec_env.py)): one worker per core,
-  ~6k env-steps/s on a 4-core laptop CPU.
-- **PPO from scratch** ([sprout_rl/ppo.py](sprout_rl/ppo.py)):
-  - **Asymmetric actor-critic.** The actor gets only the robot's own sensors; the critic also gets privileged state.
-  - **Advantage and loss.** GAE, a clipped surrogate and clipped value loss.
-  - **Training stability.** A KL-adaptive learning rate, running obs normalization and value bootstrapping on time-outs.
-- **Sim-to-real habits.** Randomized friction, payload and motor gains; random pushes; sensor
-  noise; a gait clock with contact-schedule rewards; a policy that only uses onboard-measurable
-  inputs.
-- **Evaluation and deployment.** Survival and tracking-error metrics under randomization; MP4
-  rendering; ONNX/TorchScript export with an onnxruntime parity check.
-- **Tests and CI**: unit tests for the physics setup, GAE, normalization, PPO learning a bandit,
-  export parity.
-
-## Task
-
-| | |
+| Design choice | Details |
 |---|---|
-| Robot | Sprout, 27 actuated joints, 25 kg (MJCF from fauna-lab) |
-| Controlled joints | 10 leg joints (hip pitch/roll/yaw, knee, ankle ×2); arms, waist and neck hold their default pose |
-| Action | joint target offset: `q_target = q_default + 0.25 · a` |
-| Policy input (41) | velocity command, base angular velocity, gravity in body frame, leg joint pos/vel, last action, gait clock (sin, cos) |
-| Critic extra input (+13) | base linear velocity, height, foot contacts, foot heights, friction, payload, motor gain scale, last push |
-| Commands | vx ∈ [-0.5, 1.0] m/s, vy ∈ [-0.4, 0.4] m/s, yaw rate ∈ [-1, 1] rad/s, resampled every 8 s |
-| Episode | 20 s; ends early if the torso, head, thighs or arms touch the ground, or the robot tilts more than 60° |
+| Action | Leg joint targets around a default pose: `q_target = q_default + 0.25·a` (10 joints) |
+| Rewards | Velocity tracking (exponential kernels), gait-clock contact schedule, swing height, foot slip, stability and smoothness penalties |
+| Robustness | Randomized friction, payload and motor gains; random pushes; sensor noise |
+| Commands | vx ∈ [−0.5, 1.0] m/s, vy ∈ [−0.4, 0.4] m/s, yaw rate ∈ [−1, 1] rad/s |
 
-Reward terms (all in [env.py](sprout_rl/env.py), weights in [configs/walk.yaml](configs/walk.yaml)):
-- **Tracking:** linear and yaw velocity, using exponential kernels.
-- **Gait:**
-  - a foot-contact schedule from a 0.7 s gait clock;
-  - a swing-foot height target;
-  - a foot-slip penalty.
-- **Regularization:**
-  - base stability: vertical velocity, roll/pitch rate, tilt and height;
-  - effort and smoothness: torque, joint acceleration and action rate;
-  - joint limits and hip roll/yaw drift.
-- **Survival:** an alive bonus and a termination penalty.
-
-## Quick start
-
-```bash
-git clone https://github.com/hasan4016/sprout-humanoid-rl && cd sprout-humanoid-rl
-python -m venv .venv && source .venv/bin/activate      # Python 3.10+
-pip install torch --index-url https://download.pytorch.org/whl/cpu
-pip install -e ".[export,dev]"
-pytest -q                                              # ~15 s
-
-# train (set num_workers in the config to CPU cores - 1)
-python scripts/train.py --config configs/walk.yaml
-tensorboard --logdir logs
-
-# watch / record / evaluate / export
-python scripts/play.py --checkpoint logs/<run>/model_6000.pt --viewer      # arrow keys steer
-MUJOCO_GL=egl python scripts/play.py --checkpoint ... --video media/demo.mp4
-python scripts/play.py --checkpoint ... --eval --episodes 64
-python scripts/export.py --checkpoint ... --out exported/
-python scripts/plot_progress.py logs/<run> --out media/training_curves.png
-MUJOCO_GL=egl python scripts/record_progress.py logs/<run> --iterations 0 100 200 600 3000 \
-    --out media/training_progress.mp4 --gif media/training_progress.gif     # "watch it learn" video
-```
-
-### Watch training live
-
-`scripts/watch.py` opens a MuJoCo window with a grid of robots running the newest checkpoint of a run,
-under the same conditions as training (random commands, pushes, randomized physics). It picks up
-each new checkpoint as the trainer saves it. When a robot fails, a red ghost stays where it fell,
-labelled with the cause, for example `torso hit the ground` or `tilted more than 60 deg`. Overlays
-show the checkpoint, fall counts by cause, and the reward and episode-length curves.
-
-```bash
-python scripts/watch.py --run logs/<run>          # a run on this machine
-python scripts/watch.py --host mac                # a run on another machine, over ssh (key login)
-```
-
-Press Q to quit.
-
-### Motion tracking (imitating human mocap)
-
-`task: track` trains Sprout to imitate a retargeted human motion clip (see [retarget/](retarget/)),
-following [BeyondMimic](https://arxiv.org/abs/2508.08241):
-- **Rewards:** tracking of the torso pose and of 15 body poses and velocities, each body measured
-  relative to the torso.
-- **Actions:** residual joint targets on top of the reference.
-- **Starts:** random start frames, with more starts where robots keep failing.
-- **Termination:** when the torso height or tilt, or a hand or foot height, drifts too far from
-  the reference.
-
-```bash
-python scripts/train.py --config configs/track_walk.yaml
-python scripts/play_track.py --checkpoint logs/<run>/model_6000.pt --eval            # full-clip test
-MUJOCO_GL=egl python scripts/play_track.py --checkpoint ... --video track.mp4        # reference = blue ghost
-```
-
-First result: a 30 s LAFAN1 walk, 6,000 iterations (73M steps, 57 min on the Mac mini). Every
-test starts at frame 0 and runs the whole clip, which is 3x longer than the 10 s training episodes:
-
-| Test (64 robots) | Clip completed | Joint error | Body position error | Torso drift |
-|---|---|---|---|---|
-| Nominal physics | **100%** | 4.6 deg | 2.8 cm | 0.22 m |
-| Randomized physics + pushes (0.3 m/s every 2-5 s) | **84%** | 4.8 deg | 3.1 cm | 0.50 m |
-
-Most failures under pushes start with a hand drifting more than 25 cm from its reference height.
-With that check turned off, the same robots fail a little later by dropping their torso (86%
-complete), so the hand drift is an early sign of a fall rather than the cause.
-
-## Results
-
-The policy was trained for 4,700 PPO iterations: 25.3M environment steps in **76 minutes** on a
-Ryzen 5 7520U (4 cores), with 224 robots in parallel. The final checkpoint was evaluated on 64
-robots, each over a 20 s episode, with randomized physics and random commands:
-
-| Test | Survival (20 s) | Linear velocity error | Yaw rate error |
-|---|---|---|---|
-| Domain randomization + pushes up to 0.5 m/s | **96.9%** | 0.19 m/s (median 0.15) | 0.12 rad/s (median 0.10) |
-| Nominal physics, no pushes | **98.4%** | 0.16 m/s (median 0.13) | 0.10 rad/s (median 0.07) |
-
-A second run on a Mac mini M4 (504 robots, 3,000 iterations, 36M steps in **23 minutes**) reaches the
-same quality. On 256 randomized episodes with pushes, it scored 98.4% survival against 97.3% for the
-laptop run, with the same velocity errors (0.18 vs 0.19 m/s). On nominal physics it scored 100% on
-64 episodes.
-
-![Training curves](media/training_curves.png)
+| Evaluation (20 s episodes, random commands) | Survival | Velocity error |
+|---|---|---|
+| Randomized physics + pushes up to 0.5 m/s (256 episodes) | **98.4%** | 0.18 m/s |
+| Nominal physics, no pushes (64 episodes) | **100%** | 0.15 m/s |
 
 ### Watch it learn
 
-![Sprout learning to walk: the same 16 robots before training and after 100, 200, 600 and 3,000 PPO iterations](media/training_progress.gif)
+![The same 16 robots before training and after 100, 200, 600 and 3,000 PPO iterations](media/training_progress.gif)
 
-*The same 16 robots, commands and pushes, run by the policy at different points in training (a
-second run on a Mac mini M4 with 504 robots, 36M steps in 23 min). Before training, the untrained
-network with exploration noise falls within a second; red ghosts mark the falls and their causes.
-After 100 iterations (1 minute) the robots mostly stay up, and by 3,000 they walk steadily under
-pushes. Full video: [media/training_progress.mp4](media/training_progress.mp4).*
+*The same 16 robots, commands and pushes, run by checkpoints from different points in training.
+Red ghosts mark falls and their causes. The untrained network falls within a second. After 100
+iterations (1 minute) most robots stay up, and by 3,000 they walk steadily under pushes.*
 
-The exported policy is in [exported/walk_v1/](exported/walk_v1/): `policy.onnx`, `policy.pt` and a
-`policy.json` that lists the observation layout, joint order, gains and action scaling. The ONNX
-output matches PyTorch to within 6e-6.
+![Training curves](media/training_curves.png)
 
-## Project layout
+## Skill 2: imitating human motion
+
+### Data pipeline
+
+1. **Retargeting.** Human and robot have different proportions and joints, so joint angles can't
+   be copied directly. [GMR](https://github.com/YanjieZe/GMR) solves inverse kinematics so Sprout's
+   feet, hands and torso follow the human's, scaled to Sprout's size. The calibration (limb scales,
+   per-bone rotation offsets, ankle height) is computed automatically by matching the human T-pose
+   to Sprout's zero pose. There's no hand tuning.
+2. **Data-quality gate.** Before any training, [check_clip.py](retarget/check_clip.py) measures
+   foot sliding, floor penetration, time at joint limits and peak joint speed against the motor
+   limits. A clip the robot physically can't perform would waste hours of training.
+3. **Tracking policy.** The policy outputs corrections on top of the reference joint angles. It's
+   rewarded for matching the pose and velocity of 15 bodies, measured relative to the torso so
+   small drift isn't punished forever. Episodes start at random frames, and frames where robots
+   keep failing are sampled more often.
+
+### Multi-style result: 9 walking styles, one policy
+
+One policy (the same network weights for every style) imitates nine 20 s walking styles from
+[100STYLE](https://doi.org/10.1145/3522618). The policy is never told which style to perform: it
+reads the upcoming reference frames and has to follow them.
+
+| Style | Character | Completed, nominal | Completed, randomized + pushes | Joint error | Body error |
+|---|---|---|---|---|---|
+| Neutral | baseline walk | **100%** | 94% | 4.0° | 2.7 cm |
+| Elated | bouncy, energetic | **100%** | 88% | 4.7° | 3.5 cm |
+| March | raised knees, arm swing | **100%** | 94% | 4.2° | 2.9 cm |
+| High knees | exaggerated knee lift | **100%** | 91% | 4.5° | 3.2 cm |
+| Strutting | swaggering walk | **100%** | 97% | 3.6° | 2.6 cm |
+| Robot | stiff, mechanical | **100%** | 97% | 3.6° | 2.6 cm |
+| Aeroplane | arms held out to the sides | **100%** | 84% | 4.5° | 3.8 cm |
+| Akimbo | hands on hips | **100%** | **100%** | 4.2° | 2.9 cm |
+| Zombie | torso leaned 17° forward, arms raised in front | 66% | 44% | 6.4° | 4.8 cm |
+| **All 9** | | **96.2%** | **87.5%** | 4.3° | 3.2 cm |
+
+*288 robots (32 per style), each playing its whole 20 s clip from the first frame: twice the
+length of the 10 s training episodes. Every robot starts with a small random offset from the
+reference pose. "Randomized" means randomized friction, mass and motor
+gains, sensor noise and pushes of up to 0.3 m/s every 2–5 s. Joint and body errors are for
+nominal physics.*
+
+![Per-style evaluation: clips completed and body-position error](media/track_styles_eval.png)
+
+**Why Zombie is the hardest.** In the reference, the robot's centre of mass sits on average
+12 cm ahead of its ankles, against 3 cm for the neutral walk: the motion keeps Sprout balanced
+near the front edge of its feet, so a small disturbance tips it forward. That's a limit of
+retargeting a human pose onto a robot with different mass distribution, not of the policy.
+The fix would be a retargeting objective that also keeps the centre of mass over the feet.
+
+![Multi-style training curves](media/track_styles_curves.png)
+
+*Training on 504 parallel robots (faint: every iteration; solid: moving average). Episode length
+levels off near 6 of 10 s because adaptive sampling keeps starting robots at the moments they
+fail most, under randomized physics and pushes; the full-clip evaluation above is the real
+measure. The dashed line marks the fine-tune on the corrected clips (see the problems table).*
+
+### Engineering problems solved
+
+| Problem | Diagnosis | Fix |
+|---|---|---|
+| The left elbow bent backwards onto its hard stop for a whole clip (march, akimbo) | IK is warm-started from the previous frame. From Sprout's straight-armed zero pose an elbow has no preferred bend direction, so it took the wrong branch and stayed there. | Seed the IK with elbows slightly bent the correct way. For one clip, also start the solve later, from an easier pose. |
+| Zombie (arms raised forward) failed from its first frame every time: 0% completion | The arm reference jumped at 44 rad/s between frames 0 and 1. GMR caps the IK iterations per frame, enough when warm-started from the previous frame but not from the zero pose, so frame 0 was left half-solved and frame 1 snapped to the real solution. Training starts at random frames, which hid the bug; evaluation starts at frame 0. | Converge the IK on frame 0 before recording (the rest of every clip is unchanged), then fine-tune the policy for 1,500 iterations on the corrected start. The quality gate missed it because it checked the 99th-percentile joint speed, and a one-frame jump hides in a percentile; it now also checks the single worst frame (the broken clip asked for 2.8× the motor limit). |
+| Ankle joints up to 1.5× faster than the motors allow | The ankle angle follows the toe orientation, which carries mocap jitter. | Low-pass filter only the ankle angles (σ = 33 ms). Smoothing all joints was tried and rejected: it breaks the root/leg cancellation that keeps planted feet still, and foot sliding rose 20–45%. |
+| Every 100STYLE clip failed the foot-slide check | The check measured the ankle, which moves during normal heel-to-toe rolling. | Added a contact-point slide metric (heel, sole and toe while touching the floor). By that measure, 5 of the 9 selected clips slide less than the LAFAN1 walk that trained to 100% completion, and none slides more than 1.4× as much. |
+| Learning slowed to a crawl after about 500 iterations | The KL-adaptive learning rate sank to about 5e-5 and stayed there. | Configurable `min_lr` floor (1e-4). |
+| The 1.5 GB dataset downloaded at 25 KB/s | Slow server, and only about 1% of the archive was needed. | [fetch_100style.py](retarget/fetch_100style.py) reads the zip's table of contents over HTTP range requests and downloads only the selected clips. |
+
+### Single-clip baseline
+
+A 30 s walk from LAFAN1, evaluated from frame 0 over the whole clip, which is 3× longer than the
+10 s training episodes:
+
+| Test (64 robots) | Clip completed | Joint error | Body-position error |
+|---|---|---|---|
+| Nominal physics | **100%** | 4.6° | 2.8 cm |
+| Randomized physics + pushes (0.3 m/s every 2–5 s) | **84%** | 4.8° | 3.1 cm |
+
+*LAFAN1's license doesn't allow redistributing derived motion, so this clip and its videos stay
+out of the repository. The multi-style results use 100STYLE (CC BY 4.0), which can be shared.*
+
+## Getting started
+
+```bash
+git clone https://github.com/hasan4016/sprout-humanoid-rl && cd sprout-humanoid-rl
+python -m venv .venv && source .venv/bin/activate          # Python 3.10+
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[export,dev]"
+pytest -q
+```
+
+**Walking**
+
+```bash
+python scripts/train.py --config configs/walk.yaml          # set num_workers to CPU cores - 1
+python scripts/play.py --checkpoint logs/<run>/model_3000.pt --viewer   # arrows steer, P push, Q quit
+python scripts/play.py --checkpoint ... --eval --episodes 64
+python scripts/watch.py --run logs/<run>                     # live view of training, with fall causes
+python scripts/export.py --checkpoint ... --out exported/    # ONNX + TorchScript + metadata
+```
+
+**Motion imitation** (retargeting runs in a separate environment; see [retarget/README.md](retarget/README.md))
+
+```bash
+.venv-gmr/bin/python retarget/fetch_100style.py Neutral_FW Elated_FW Zombie_FW
+MUJOCO_GL=egl .venv-gmr/bin/python retarget/style100_to_sprout.py Neutral_FW --seconds 20 --video
+python retarget/check_clip.py data/retargeted/100style/*.npz
+python scripts/train.py --config configs/track_styles.yaml
+python scripts/train.py --config configs/track_styles.yaml --resume logs/<run>/model_10000.pt --max-iterations 1500
+python scripts/plot_progress.py logs/<run> logs/<fine-tune run> --labels "fine-tune" --out media/track_styles_curves.png
+python scripts/play_track.py --checkpoint logs/<run>/model_11500.pt --eval --robots 288 --plot media/track_styles_eval.png
+python scripts/play_track.py --checkpoint ... --viewer      # arrows switch style, G ghost, P push, R restart, Q quit
+MUJOCO_GL=egl python scripts/record_styles.py --checkpoint ... --gif media/track_styles.gif
+```
+
+## Repository structure
 
 ```
-sprout_rl/robot.py     joint order, default pose, motor groups (from fauna-lab)
-sprout_rl/env.py       batched MuJoCo walk task: obs, rewards, randomization, resets
-sprout_rl/track_env.py motion-tracking task (imitate a retargeted mocap clip)
-sprout_rl/motion.py    clip loading, resampling, reference body poses and velocities
-sprout_rl/tasks.py     task registry (config `task: walk | track`)
-sprout_rl/vec_env.py   multi-process vector env
-sprout_rl/ppo.py       actor-critic, rollout storage, GAE, PPO update, normalizer, export module
-scripts/               train / play (viewer, video, eval) / watch (live) / record_progress / export / plot
-configs/               walk.yaml, walk_mac.yaml (9 x 56 robots), track_walk.yaml
-retarget/              human mocap -> Sprout joint trajectories (GMR), clip quality checks
-assets/sprout/         Sprout MJCF + meshes (CC BY 4.0, from fauna-lab)
-tests/                 unit tests
+sprout_rl/      environments (walk, track), motion library, PPO, vectorized rollouts
+scripts/        train, play/eval, live viewers, video tools, export
+retarget/       mocap download, retargeting (LAFAN1, 100STYLE), data-quality checks
+configs/        walk.yaml, walk_mac.yaml, track_walk.yaml, track_styles.yaml
+assets/sprout/  Sprout MJCF and meshes (CC BY 4.0, from fauna-lab)
+exported/       exported walking policy (ONNX, TorchScript, observation/joint metadata)
+tests/          unit tests (physics setup, GAE, normalization, PPO, export parity, tracking env)
 ```
 
 ## Limitations and next steps
 
-- Flat ground only; fauna-lab also trains on rough terrain and stairs (needs height-field terrain).
-- No actuator latency or DC-motor torque-speed curve yet; fauna-lab models both for sim-to-real.
-- No mirror-symmetry loss (fauna-lab uses one), so gaits can be slightly asymmetric.
-- Next: fauna-lab's *compliant walk* task (yield to forces applied to arms and waist), terrain
-  curriculum, and a sim-to-sim check by running the exported ONNX policy in fauna-lab's Isaac Lab
-  environment.
+- **Flat ground only.** Rough terrain and stairs need height-field terrain and a curriculum.
+- **Sim-to-real gaps.** There's no actuator latency or motor torque-speed curve yet, and no
+  validation on hardware. The next step is a sim-to-sim check in fauna-lab's Isaac Lab environment.
+- **Push recovery while imitating** is the weakest point: most failures under pushes start with a
+  hand drifting off its reference.
+- **Retargeting ignores balance.** Styles that shift the centre of mass far forward (Zombie) are
+  near the limit of what Sprout's feet can support; a centre-of-mass term in the IK would help.
+- **Next:** more motion types (dance, gestures) from openly licensed data, a mirror-symmetry loss,
+  and a single policy that switches styles on command.
 
-## Credits and license
+## Acknowledgements and licenses
 
-- Sprout robot model: **Sprout robot model, Copyright Amazon.com, Inc. or its affiliates, licensed
-  under CC BY 4.0** (https://creativecommons.org/licenses/by/4.0/), from
+- **Sprout robot model:** Copyright Amazon.com, Inc. or its affiliates, licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), from
   [fauna-lab](https://github.com/Fauna-Robotics/fauna-lab). See [assets/LICENSE](assets/LICENSE)
-  and [assets/sprout/NOTICE](assets/sprout/NOTICE). No trademark rights are granted, and this
-  project is not affiliated with Fauna Robotics or Amazon.
-- Motor parameters, default pose and reward design are adapted from fauna-lab's `walk`
-  configuration. The reward structure also follows *legged_gym* (Rudin et al., 2022).
-- Code: MIT, see [LICENSE](LICENSE).
+  and [assets/sprout/NOTICE](assets/sprout/NOTICE). This project isn't affiliated with Fauna
+  Robotics or Amazon, and no trademark rights are granted.
+- **100STYLE dataset:** I. Mason, S. Starke, T. Komura, *Real-Time Style Modelling of Human
+  Locomotion via Feature-Wise Transformations and Local Motion Phases*, Proc. ACM CGIT 2022
+  ([doi:10.1145/3522618](https://doi.org/10.1145/3522618)), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The motion in the multi-style videos is
+  derived from it.
+- **LAFAN1** (Ubisoft La Forge, CC BY-NC-ND 4.0) is used only locally and isn't redistributed.
+- Method references: [BeyondMimic](https://arxiv.org/abs/2508.08241) (motion tracking),
+  [GMR](https://github.com/YanjieZe/GMR) (retargeting),
+  [legged_gym](https://github.com/leggedrobotics/legged_gym) (reward structure), fauna-lab's `walk`
+  configuration (motor parameters and default pose).
+- **Code:** MIT, see [LICENSE](LICENSE).
