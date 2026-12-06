@@ -9,10 +9,12 @@ Checks, per clip:
                 unlike the ankle measure it is not inflated by heel-to-toe rolling)
   penetration   how far the lowest foot point goes below the floor
   joint limits  share of frames with any joint within 2% of its range end
+  leg overlap   share of frames where the left and right leg geometries intersect, and the deepest
+                overlap (in simulation the legs collide, so such a reference can't be followed)
   joint speed   joint speed relative to the motor's speed limit: the 99th percentile, and the single
                 worst frame (a one-frame jump, e.g. an IK branch flip, hides in a percentile)
 A clip passes when slide p95 < 10 cm/s, penetration > -2 cm, limit share < 10%, speed p99 < 80% of
-limit and speed max < 150% of limit.
+limit, speed max < 150% of limit and leg overlap in < 2% of frames.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from sprout_rl import robot  # noqa: E402
 
 FOOT_POINTS = {"left": ("left_sole_link", "left_toe_link", "left_heel_link"),
                "right": ("right_sole_link", "right_toe_link", "right_heel_link")}
-THRESH = {"slide_p95": 10.0, "penetration": -2.0, "limit_share": 10.0, "speed_ratio": 0.8, "speed_max": 1.5}
+THRESH = {"slide_p95": 10.0, "penetration": -2.0, "limit_share": 10.0, "speed_ratio": 0.8, "speed_max": 1.5, "leg_overlap": 2.0}
 
 
 def velocity_limits() -> np.ndarray:
@@ -49,12 +51,16 @@ def analyse_arrays(name: str, fps: float, root_pos, root_quat, q) -> dict:
     pts = {s: np.zeros((T, 3, 3)) for s in ids}  # (frame, point, xyz)
     foot_id = {"left": m.body("left_foot_link").id, "right": m.body("right_foot_link").id}
     ankles = {s: np.zeros((T, 3)) for s in ids}
+    legs = [(a, b) for a in robot.leg_geoms(m, "left") for b in robot.leg_geoms(m, "right")]
+    leg_gap = np.zeros(T)  # smallest left-right leg distance per frame (negative = intersecting)
+    fromto = np.zeros(6)
     for t in range(T):
         d.qpos[:3], d.qpos[3:7], d.qpos[7:] = root_pos[t], root_quat[t], q[t]
         mujoco.mj_kinematics(m, d)
         for s, bs in ids.items():
             pts[s][t] = d.xpos[bs]
             ankles[s][t] = d.xpos[foot_id[s]]
+        leg_gap[t] = min(mujoco.mj_geomDistance(m, d, a, b, 0.05, fromto) for a, b in legs)
 
     # slide: horizontal ankle speed while that foot is in stance (ankle within 1.5 cm of its lowest level)
     slides, minz = [], np.inf
@@ -88,10 +94,11 @@ def analyse_arrays(name: str, fps: float, root_pos, root_quat, q) -> dict:
     rep = {"clip": name, "seconds": T / fps, "slide_p95": float(np.percentile(slide, 95)) if slide.size else 0.0,
            "contact_slide_p95": float(np.percentile(cslide, 95)) if cslide.size else 0.0,
            "penetration": float(minz * 100), "limit_share": float(share), "worst_limit_joint": worst_limit,
-           "speed_ratio": float(speed), "speed_max": float(speed_max), "worst_speed_joint": worst_speed}
+           "speed_ratio": float(speed), "speed_max": float(speed_max), "worst_speed_joint": worst_speed,
+           "leg_overlap": float((leg_gap < 0).mean() * 100), "leg_overlap_cm": float(max(0.0, -leg_gap.min()) * 100)}
     rep["pass"] = (rep["slide_p95"] < THRESH["slide_p95"] and rep["penetration"] > THRESH["penetration"]
                    and rep["limit_share"] < THRESH["limit_share"] and rep["speed_ratio"] < THRESH["speed_ratio"]
-                   and rep["speed_max"] < THRESH["speed_max"])
+                   and rep["speed_max"] < THRESH["speed_max"] and rep["leg_overlap"] < THRESH["leg_overlap"])
     return rep
 
 
@@ -125,13 +132,13 @@ def main():
     if not paths:
         sys.exit(__doc__)
     print(f"{'clip':28s} {'len s':>6s} {'slide p95':>10s} {'contact p95':>12s} {'min foot':>9s} {'at limit':>9s} "
-          f"{'speed p99':>10s} {'speed max':>10s}  result")
-    print(f"{'':28s} {'':>6s} {'cm/s':>10s} {'cm/s':>12s} {'cm':>9s} {'% frames':>9s} {'x limit':>10s} {'x limit':>10s}")
+          f"{'speed p99':>10s} {'speed max':>10s} {'leg overlap':>12s}  result")
+    print(f"{'':28s} {'':>6s} {'cm/s':>10s} {'cm/s':>12s} {'cm':>9s} {'% frames':>9s} {'x limit':>10s} {'x limit':>10s} {'% fr / cm':>12s}")
     for p in paths:
         r = analyse(p)
         print(f"{r['clip']:28s} {r['seconds']:6.1f} {r['slide_p95']:10.1f} {r['contact_slide_p95']:12.1f} "
               f"{r['penetration']:9.1f} "
-              f"{r['limit_share']:9.1f} {r['speed_ratio']:10.2f} {r['speed_max']:10.2f}  {'PASS' if r['pass'] else 'FIX'}"
+              f"{r['limit_share']:9.1f} {r['speed_ratio']:10.2f} {r['speed_max']:10.2f} {r['leg_overlap']:6.1f} /{r['leg_overlap_cm']:4.1f}  {'PASS' if r['pass'] else 'FIX'}"
               f"   (limit: {r['worst_limit_joint']}, speed: {r['worst_speed_joint']})")
 
 

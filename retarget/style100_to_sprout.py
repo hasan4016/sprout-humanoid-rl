@@ -81,6 +81,20 @@ def load(path: Path, start: int, end: int) -> tuple[list[dict], dict]:
     return frames, tpose
 
 
+def widen_stance(frames: list[dict], width: float) -> None:
+    """Move each leg's knee, ankle and toe targets `width` m outward (half at the knee), along the
+    horizontal line through the two hip joints. People walk with their feet nearly on one line;
+    Sprout's shins and shoes are much wider, so the matched targets would put one leg inside the
+    other. A planted foot stays planted: its offset only turns with the pelvis, a few degrees per
+    step. (The hip joints define "sideways"; the Hips bone's own axes are skeleton-specific.)"""
+    for fr in frames:
+        left = fr["LeftUpLeg"][0] - fr["RightUpLeg"][0]
+        left = np.array([left[0], left[1], 0.0]) / np.linalg.norm(left[:2])
+        for side, sign in (("Left", 1.0), ("Right", -1.0)):
+            for bone, k in (("Leg", 0.5), ("Foot", 1.0), ("Toe", 1.0), ("FootMod", 1.0)):
+                fr[side + bone][0] = fr[side + bone][0] + sign * k * width * left  # new array (FootMod shares Foot's)
+
+
 def frame_cut(style: str, content: str) -> tuple[int, int]:
     with open(DATA / "Frame_Cuts.csv") as f:
         row = next(r for r in csv.DictReader(f) if r["STYLE_NAME"] == style)
@@ -96,6 +110,10 @@ def main():
                     help="Gaussian low-pass on the ankle angles, sigma in seconds (0 = off). The ankles follow the "
                          "toe orientation, whose mocap jitter would exceed the motor speed limit. Only ankles: "
                          "smoothing hip/knee would break the root/leg cancellation that keeps planted feet still.")
+    ap.add_argument("--widen", type=float, default=0.05,
+                    help="move each foot target this far outward (m, human scale) before the IK")
+    ap.add_argument("--leg-clearance", type=float, default=0.01,
+                    help="minimum distance kept between the left and right leg in the IK (m); 0 = no limit")
     ap.add_argument("--name", help="output name (default: style name, lowercase)")
     ap.add_argument("--video", action="store_true", help="also write a side-by-side check video")
     args = ap.parse_args()
@@ -107,6 +125,8 @@ def main():
     start = cut0 + int(args.skip * FPS)
     end = min(cut1, start + int(args.seconds * FPS))
     frames, tpose = load(DATA / style / f"{args.clip}.bvh", start, end)
+    if args.widen:
+        widen_stance(frames, args.widen)
 
     model = mujoco.MjModel.from_xml_path(str(SCENE))
     cfg = build_config(model, tpose)
@@ -117,6 +137,19 @@ def main():
     register_sprout(CONFIG_PATH)
     gmr = GMR(src_human="bvh_lafan1", tgt_robot=ROBOT, actual_human_height=1.75, verbose=False)
     gmr.set_ground_offset(-(cal["robot_ankle_height"] - cal["leg_scale"] * cal["human_ankle_height"]))
+    # People walk with their feet nearly on one line; Sprout's shins and shoes are much wider, so the
+    # matched foot targets would put one leg partly inside the other (16-100% of frames, up to 7 cm).
+    # Keep the legs apart in the IK itself: the solver finds the closest pose with clearance.
+    import mink
+
+    sys.path.insert(0, str(ROOT))
+    from sprout_rl import robot as sprout
+
+    if args.leg_clearance > 0:
+        sprout.enable_leg_collision(gmr.model)  # mink only tests pairs that pass contype/conaffinity
+        gmr.ik_limits.append(mink.CollisionAvoidanceLimit(
+            gmr.model, [(sprout.leg_geoms(gmr.model, "left"), sprout.leg_geoms(gmr.model, "right"))],
+            minimum_distance_from_collisions=args.leg_clearance, collision_detection_distance=0.05))
     # IK is warm-started from the previous frame. From Sprout's straight-armed zero pose an elbow has
     # no preferred bend direction and can fold backwards onto its hyperextension stop and stay there,
     # so start with both elbows slightly bent the right way (left bends negative, right positive).
@@ -137,7 +170,6 @@ def main():
         if k % 600 == 0:
             print(f"frame {k}/{len(frames)}", flush=True)
     qpos = np.array(qpos)
-    sys.path.insert(0, str(ROOT))
     from sprout_rl.robot import JOINT_NAMES
 
     if args.smooth > 0:

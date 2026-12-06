@@ -65,6 +65,7 @@ A clip goes to training only if [check_clip.py](check_clip.py) passes it:
 | frames with a joint at its limit | < 10% |
 | peak joint speed (p99) | < 80% of the motor's speed limit |
 | peak joint speed (worst single frame) | < 150% of the motor's speed limit; catches one-frame IK jumps that a percentile hides |
+| leg overlap | left and right leg geometry intersect in < 2% of frames (the simulator makes the legs collide, so such a reference can't be followed) |
 
 The report also prints a **contact slide** column: the speed of the heel, sole and toe points
 while they touch the floor. The ankle-based slide check over-penalizes actors who roll heel to toe
@@ -95,6 +96,8 @@ MUJOCO_GL=egl .venv-gmr/bin/python retarget/style100_to_sprout.py March_FW --ski
 | Calibration on the BVH rest pose (all rotations zero), lifted to the planted-foot ankle height | 100STYLE clips don't start in a T-pose, but the rest pose is one |
 | IK seeded with both elbows bent 30° the correct way | From a straight arm the solver can fold an elbow backwards onto its stop and stay there |
 | IK converged on frame 0 (50 solves) before recording | GMR caps the iterations per frame; from the zero pose frame 0 was left half-solved and frame 1 snapped (Zombie's arms: 44 rad/s) |
+| Stance widened: knee, ankle and toe targets moved 5 cm outward (half at the knee) along the hip-to-hip line | People walk with their feet nearly on one line, and Sprout's shins and shoes are much wider: before this the legs intersected in 16–100% of frames, up to 7 cm deep. Moving the targets keeps a planted foot planted; foot sliding went down, not up. |
+| IK collision-avoidance limit between the legs (1 cm clearance) | A safety net for the frames widening doesn't cover. Used alone it shoved the stance foot aside whenever the swing leg passed, and foot sliding doubled. |
 | Ankle angles low-pass filtered (σ = 33 ms) | Toe-orientation jitter otherwise drives the ankles past the motor speed limit. Only the ankles: smoothing hip and knee makes planted feet slide. |
 
 Selected for training (20 s each, see [configs/track_styles.yaml](../configs/track_styles.yaml)):
