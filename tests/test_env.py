@@ -18,6 +18,27 @@ def test_model_matches_robot_description():
     assert m.opt.timestep == pytest.approx(0.005)
 
 
+def _leg_contacts(leg_collision: bool) -> tuple[int, int]:
+    """Legs crossed into each other (hips rolled inward): (left-right contacts, same-leg contacts)."""
+    m = build_model(leg_collision=leg_collision)
+    d = mujoco.MjData(m)
+    d.qpos[7:] = robot.default_pose()
+    d.qpos[7 + robot.JOINT_NAMES.index("left_hip_roll_joint")] = -0.35
+    d.qpos[7 + robot.JOINT_NAMES.index("right_hip_roll_joint")] = 0.35
+    mujoco.mj_forward(m, d)
+    left, right = set(robot.leg_geoms(m, "left")), set(robot.leg_geoms(m, "right"))
+    pairs = [(c.geom1, c.geom2) for c in d.contact[: d.ncon]]
+    cross = sum((a in left and b in right) or (a in right and b in left) for a, b in pairs)
+    same = sum((a in left and b in left) or (a in right and b in right) for a, b in pairs)
+    return cross, same
+
+
+def test_legs_collide_with_each_other_only_when_enabled():
+    cross, same = _leg_contacts(True)
+    assert cross > 0 and same == 0
+    assert _leg_contacts(False)[0] == 0
+
+
 def test_pd_actuator_holds_target():
     m = build_model()
     d = mujoco.MjData(m)

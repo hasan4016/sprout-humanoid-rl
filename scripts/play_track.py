@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from play import exit_after_viewer, load_policy  # noqa: E402
+from sprout_rl import robot  # noqa: E402
 from sprout_rl.tasks import make_env  # noqa: E402
 
 REF_RGBA = (0.25, 0.55, 1.0, 0.35)
@@ -51,6 +52,8 @@ def run_eval(ac, cfg, robots: int, randomize: bool, seed: int, clip=None) -> dic
     reasons: dict[str, int] = {}
     n = np.zeros(robots)  # steps measured per robot
     jsum, bsum, dsum = np.zeros(robots), np.zeros(robots), np.zeros(robots)
+    touch = np.zeros(robots)  # steps with the left and right leg in contact
+    left, right = set(robot.leg_geoms(env.model, "left")), set(robot.leg_geoms(env.model, "right"))
     obs, _ = env.get_obs()
     for k in range(int(env.lib.lengths.max()) + 1):
         if not alive.any():
@@ -64,6 +67,8 @@ def run_eval(ac, cfg, robots: int, randomize: bool, seed: int, clip=None) -> dic
         jsum += np.where(live, np.abs(env.q - env.lib.joint_pos[f][:, env.act_idx]).mean(1), 0)
         bsum += np.where(live, np.linalg.norm(env.ref_body_pos - env.body_pos, axis=2).mean(1), 0)
         dsum += np.where(live, np.linalg.norm((env.ref_anchor_pos - env.root_pos)[:, :2], axis=1), 0)
+        for i in np.flatnonzero(live):
+            touch[i] += robot.leg_contact_depth(env.model, env.datas[i], left, right) > 0
         for i, r in info.get("fall_reasons", {}).items():
             if alive[i]:
                 reasons[r] = reasons.get(r, 0) + 1
@@ -77,7 +82,7 @@ def run_eval(ac, cfg, robots: int, randomize: bool, seed: int, clip=None) -> dic
         return {"robots": int(sel.sum()), "completed": float(np.mean(np.isnan(ft))),
                 "time_to_fail": float(np.nanmean(ft)) if np.isfinite(ft).any() else float("nan"),
                 "joint_deg": float(np.degrees(jsum[sel].sum() / m)), "body_cm": float(100 * bsum[sel].sum() / m),
-                "drift_m": float(dsum[sel].sum() / m)}
+                "drift_m": float(dsum[sel].sum() / m), "legs_touch": float(touch[sel].sum() / m)}
 
     out = summary(np.ones(robots, dtype=bool))
     out.update(clip_s=float(env.lib.lengths.max() * env.dt), reasons=reasons,
@@ -267,12 +272,13 @@ def main():
             fail = "  none" if np.isnan(r["time_to_fail"]) else f"{r['time_to_fail']:5.1f}s"
             print(f"{name:28s} completed {100 * r['completed']:5.1f}% of {r['clip_s']:.0f}s clip | "
                   f"mean fail time {fail} | joint err {r['joint_deg']:4.1f} deg | "
-                  f"body err {r['body_cm']:4.1f} cm | torso drift {r['drift_m']:.2f} m | {r['reasons']}")
+                  f"body err {r['body_cm']:4.1f} cm | torso drift {r['drift_m']:.2f} m | "
+                  f"legs touching {100 * r['legs_touch']:.1f}% of time | {r['reasons']}")
             if len(r["per_clip"]) > 1:
-                print(f"    {'clip':14s} robots  completed  joint deg  body cm  drift m")
+                print(f"    {'clip':14s} robots  completed  joint deg  body cm  drift m  legs touch")
                 for c, v in r["per_clip"].items():
                     print(f"    {c:14s} {v['robots']:6d}  {100 * v['completed']:8.0f}%  {v['joint_deg']:9.1f}"
-                          f"  {v['body_cm']:7.1f}  {v['drift_m']:7.2f}")
+                          f"  {v['body_cm']:7.1f}  {v['drift_m']:7.2f}  {100 * v['legs_touch']:9.1f}%")
         if args.plot and len(results[False]["per_clip"]) > 1:
             plot_eval(results[False], results[True], args.plot)
     if args.video:

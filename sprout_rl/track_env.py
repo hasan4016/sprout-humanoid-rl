@@ -56,6 +56,7 @@ class TrackConfig:
     num_envs: int = 16
     motions: tuple[str, ...] = ("data/retargeted/walk.npz",)
     sim_dt: float = 0.005
+    leg_collision: bool = True  # left and right legs collide with each other (see robot.enable_leg_collision)
     decimation: int = 4
     episode_length_s: float = 10.0
     action_scale: float = 0.25
@@ -123,7 +124,7 @@ class SproutTrackEnv:
         self.cfg = cfg = cfg or TrackConfig()
         self.n = n = cfg.num_envs
         self.rng = np.random.default_rng(seed)
-        self.model = m = build_model(cfg.sim_dt)
+        self.model = m = build_model(cfg.sim_dt, cfg.leg_collision)
         self.datas = [mujoco.MjData(m) for _ in range(n)]
         self.dt = cfg.control_dt
         paths = [p if Path(p).is_absolute() else REPO / p for p in cfg.motions]

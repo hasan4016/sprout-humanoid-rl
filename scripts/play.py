@@ -20,6 +20,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from sprout_rl import robot  # noqa: E402
 from sprout_rl.tasks import TASKS  # noqa: E402
 from sprout_rl.tasks import make_env as _make_env  # noqa: E402
 from sprout_rl.ppo import ActorCritic, PPOConfig  # noqa: E402
@@ -154,6 +155,8 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
     steps = env.cfg.max_episode_steps
     alive = np.ones(episodes, dtype=bool)
     lin_err, yaw_err = [], []
+    touch, measured = 0, 0  # robot-steps with the legs in contact / robot-steps measured
+    left, right = set(robot.leg_geoms(env.model, "left")), set(robot.leg_geoms(env.model, "right"))
     obs, _ = env.get_obs()
     for _ in range(steps):
         with torch.no_grad():
@@ -163,6 +166,9 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
         survived = alive & ~done
         lin_err.append(np.linalg.norm(cmd[survived, :2] - env.base_lin_vel[survived, :2], axis=1))
         yaw_err.append(np.abs(cmd[survived, 2] - env.base_ang_vel[survived, 2]))
+        for i in np.flatnonzero(survived):
+            touch += robot.leg_contact_depth(env.model, env.datas[i], left, right) > 0
+        measured += int(survived.sum())
         alive &= ~(done & ~info["time_outs"])
     lin, yaw = np.concatenate(lin_err), np.concatenate(yaw_err)
     cond = f"randomized physics, pushes up to {env.cfg.push_vel} m/s" if randomize else "nominal physics"
@@ -170,6 +176,7 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
     print(f"survival rate:            {alive.mean() * 100:.1f}%")
     print(f"lin. velocity error (xy): {lin.mean():.3f} m/s (median {np.median(lin):.3f})")
     print(f"yaw rate error:           {yaw.mean():.3f} rad/s (median {np.median(yaw):.3f})")
+    print(f"legs touching:            {100 * touch / max(measured, 1):.1f}% of the time")
 
 
 def main():

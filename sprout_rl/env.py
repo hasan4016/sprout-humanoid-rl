@@ -47,6 +47,7 @@ def _default_rewards() -> dict[str, float]:
 class EnvConfig:
     num_envs: int = 16
     sim_dt: float = 0.005
+    leg_collision: bool = True  # left and right legs collide with each other (see robot.enable_leg_collision)
     decimation: int = 4
     episode_length_s: float = 20.0
     action_scale: float = 0.25
@@ -108,9 +109,11 @@ NUM_PRIV_OBS = NUM_OBS + 3 + 1 + 2 + 2 + 1 + 1 + 1 + 2
 # ------------------------------------------------------------------------------------------- helpers
 
 
-def build_model(sim_dt: float = 0.005) -> mujoco.MjModel:
-    """Load scene.xml and turn its torque motors into PD position actuators."""
+def build_model(sim_dt: float = 0.005, leg_collision: bool = True) -> mujoco.MjModel:
+    """Load scene.xml, turn its torque motors into PD position actuators, enable leg-leg collision."""
     m = mujoco.MjModel.from_xml_path(str(robot.SCENE_XML))
+    if leg_collision:
+        robot.enable_leg_collision(m)
     m.opt.timestep = sim_dt
     m.opt.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     m.vis.global_.offwidth, m.vis.global_.offheight = 1280, 720  # offscreen video size
@@ -159,7 +162,7 @@ class SproutWalkEnv:
         self.cfg = cfg = cfg or EnvConfig()
         self.n = cfg.num_envs
         self.rng = np.random.default_rng(seed)
-        self.model = m = build_model(cfg.sim_dt)
+        self.model = m = build_model(cfg.sim_dt, cfg.leg_collision)
         self.datas = [mujoco.MjData(m) for _ in range(self.n)]
         self.dt = cfg.control_dt
 

@@ -80,3 +80,40 @@ def effort_limits() -> np.ndarray:
 def armatures() -> np.ndarray:
     arm = {j: a for joints, _, a in MOTOR_GROUPS.values() for j in joints}
     return np.array([arm[n] for n in JOINT_NAMES])
+
+
+# Leg-to-leg self-collision. robot.xml gives every robot geom contype=0, so the robot only
+# collides with the floor and a leg can pass through the other one. Policies learn to use that
+# (cross-steps after a push) and human references ask for it (feet placed nearly on one line).
+# The left thigh, shin and foot get bit 2, the right ones bit 4, and each also accepts the other
+# side's bit: left collides with right, but not with itself (no jamming of adjacent parts), and
+# arms/torso stay collision-free so the simulation stays fast. Bit 1 keeps floor contact.
+LEG_PARTS: tuple[str, ...] = ("femur", "tibia", "foot")
+
+
+def leg_geoms(m, side: str) -> list[int]:
+    """Collision geoms of one leg ("left" or "right"): thigh, shin and foot."""
+    return [g for g in range(m.ngeom)
+            if m.geom_conaffinity[g] and (name := m.geom(g).name).startswith(side + "_")
+            and any(p in name for p in LEG_PARTS)]
+
+
+def enable_leg_collision(m) -> None:
+    left, right = leg_geoms(m, "left"), leg_geoms(m, "right")
+    assert left and right, "leg collision geoms not found"
+    m.geom_contype[left], m.geom_conaffinity[left] = 2, 1 | 4
+    m.geom_contype[right], m.geom_conaffinity[right] = 4, 1 | 2
+    # The broadphase first filters bodies by the OR of their geoms' bits, computed at compile time.
+    for b in set(m.geom_bodyid[left + right].tolist()):
+        geoms = range(m.body_geomadr[b], m.body_geomadr[b] + m.body_geomnum[b])
+        m.body_contype[b] = np.bitwise_or.reduce([m.geom_contype[g] for g in geoms])
+        m.body_conaffinity[b] = np.bitwise_or.reduce([m.geom_conaffinity[g] for g in geoms])
+
+
+def leg_contact_depth(m, d, left: set[int], right: set[int]) -> float:
+    """Deepest left-right leg contact in metres (0 if the legs don't touch). Pass leg_geoms() as sets."""
+    depth = 0.0
+    for c in d.contact[: d.ncon]:
+        if (c.geom1 in left and c.geom2 in right) or (c.geom1 in right and c.geom2 in left):
+            depth = max(depth, -c.dist, 1e-9)
+    return depth
