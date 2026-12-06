@@ -5,8 +5,9 @@
 
 Continuation runs (started with train.py --resume) restart their step counter; it is offset so
 the curves join up, and a dashed line marks where each continuation starts. Its first rows are
-left out: after a resume every robot restarts, so only episodes that end early can be counted yet,
-which would show as a false dip.
+left out: after a resume every robot restarts at once, so episodes finish in waves (first the
+early failures, then a batch of full-length ones), and the logged 200-episode averages show a false
+dip and spike until the robots fall out of step.
 """
 
 import argparse
@@ -24,7 +25,7 @@ TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 POLICY_DT = 0.02  # s per policy step (50 Hz)
 
 
-def load(run_dirs: list[str], warmup: int = 25) -> tuple[dict[str, np.ndarray], list[float]]:
+def load(run_dirs: list[str], warmup: int = 150) -> tuple[dict[str, np.ndarray], list[float]]:
     """Concatenate progress.csv files; returns columns and the step (M) where each continuation starts."""
     runs = [list(csv.DictReader(open(Path(d) / "progress.csv"))) for d in run_dirs]
     keys = list(dict.fromkeys(k for rows in runs for k in rows[0]))  # union; a run may lack a column
@@ -57,8 +58,8 @@ def main():
     ap.add_argument("--labels", nargs="*", default=[], help="label for each continuation's start marker")
     ap.add_argument("--out", default="media/training_curves.png")
     ap.add_argument("--smooth", type=int, default=25, help="moving-average window, in logged rows")
-    ap.add_argument("--warmup", type=int, default=25,
-                    help="rows hidden at the start of each continuation (about one episode of iterations)")
+    ap.add_argument("--warmup", type=int, default=150,
+                    help="rows hidden at the start of each continuation, until the logged averages settle")
     args = ap.parse_args()
     c, starts = load(args.run_dirs, args.warmup)
     steps = c["env_steps"] / 1e6

@@ -29,12 +29,13 @@ dependency.
 
 | Skill | Result | Training cost |
 |---|---|---|
-| Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **23 min** (Mac mini M4) |
+| Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **22 min** (Mac mini M4) |
 | Imitating one human walk (30 s clip) | **100%** clip completion; 4.6° joint error, 2.8 cm body-position error | 73M steps, 57 min |
-| Imitating **9 walking styles with one policy** | **96%** clip completion over 20 s clips (8 of 9 styles at 100%); 4.3° joint error, 3.2 cm body-position error. 88% with randomized physics and pushes | 139M steps, **2 h 10 min** (Mac mini M4) |
+| Imitating **9 walking styles with one policy** | **98%** clip completion over 20 s clips (7 of 9 styles at 100%, none below 88%); 4.6° joint error, 3.1 cm body-position error. 75% with randomized physics and pushes | 130M steps, **2 h 3 min** (Mac mini M4) |
 
 Every number comes from separate evaluation runs, not training curves: fresh robots with fixed
-seeds, and for imitation the whole clip played from its first frame. The evaluation scripts are
+seeds, and for imitation the whole clip played from its first frame. The left and right legs
+collide with each other in every run, so no result relies on one leg passing through the other. The evaluation scripts are
 in [scripts/](scripts/).
 
 ## How it works
@@ -43,7 +44,7 @@ in [scripts/](scripts/).
 flowchart LR
     subgraph data [Motion data]
         A[Human mocap<br/>BVH] --> B[Retargeting<br/>IK scaled to Sprout]
-        B --> C[Quality gate<br/>foot slide, joint limits,<br/>motor speed]
+        B --> C[Quality gate<br/>foot slide, joint limits,<br/>motor speed, leg overlap]
     end
     C --> D[Motion library<br/>50 Hz references,<br/>body poses, velocities]
     subgraph rl [Reinforcement learning]
@@ -55,7 +56,7 @@ flowchart LR
 
 | Component | What it does |
 |---|---|
-| [sprout_rl/env.py](sprout_rl/env.py) | Batched walking task. Many robots share one `MjModel`; physics at 200 Hz, policy at 50 Hz. PD position actuators match fauna-lab's motor gains and torque limits. |
+| [sprout_rl/env.py](sprout_rl/env.py) | Batched walking task. Many robots share one `MjModel`; physics at 200 Hz, policy at 50 Hz. PD position actuators match fauna-lab's motor gains and torque limits. The left and right legs collide with each other (the original model has no self-collision). |
 | [sprout_rl/track_env.py](sprout_rl/track_env.py) | Motion-imitation task: BeyondMimic-style rewards on 15 body poses, residual actions on top of the reference, adaptive start sampling. |
 | [sprout_rl/ppo.py](sprout_rl/ppo.py) | PPO: GAE, clipped surrogate and value losses, KL-adaptive learning rate with a configurable floor, running observation normalization, asymmetric actor-critic. |
 | [sprout_rl/vec_env.py](sprout_rl/vec_env.py) | Multi-process rollouts, one worker per CPU core (about 16k env-steps/s on a Mac mini M4). |
@@ -101,10 +102,11 @@ iterations (1 minute) most robots stay up, and by 3,000 they walk steadily under
    be copied directly. [GMR](https://github.com/YanjieZe/GMR) solves inverse kinematics so Sprout's
    feet, hands and torso follow the human's, scaled to Sprout's size. The calibration (limb scales,
    per-bone rotation offsets, ankle height) is computed automatically by matching the human T-pose
-   to Sprout's zero pose. There's no hand tuning.
+   to Sprout's zero pose. There's no hand tuning. Sprout's legs are much bulkier than a person's,
+   so the stance is widened by 5 cm per foot and the IK keeps 1 cm of clearance between the legs.
 2. **Data-quality gate.** Before any training, [check_clip.py](retarget/check_clip.py) measures
-   foot sliding, floor penetration, time at joint limits and peak joint speed against the motor
-   limits. A clip the robot physically can't perform would waste hours of training.
+   foot sliding, floor penetration, time at joint limits, peak joint speed against the motor
+   limits, and whether the two legs intersect. A clip the robot physically can't perform would waste hours of training.
 3. **Tracking policy.** The policy outputs corrections on top of the reference joint angles. It's
    rewarded for matching the pose and velocity of 15 bodies, measured relative to the torso so
    small drift isn't punished forever. Episodes start at random frames, and frames where robots
@@ -118,53 +120,73 @@ reads the upcoming reference frames and has to follow them.
 
 | Style | Character | Completed, nominal | Completed, randomized + pushes | Joint error | Body error |
 |---|---|---|---|---|---|
-| Neutral | baseline walk | **100%** | 94% | 4.0° | 2.7 cm |
-| Elated | bouncy, energetic | **100%** | 88% | 4.7° | 3.5 cm |
-| March | raised knees, arm swing | **100%** | 94% | 4.2° | 2.9 cm |
-| High knees | exaggerated knee lift | **100%** | 91% | 4.5° | 3.2 cm |
-| Strutting | swaggering walk | **100%** | 97% | 3.6° | 2.6 cm |
-| Robot | stiff, mechanical | **100%** | 97% | 3.6° | 2.6 cm |
-| Aeroplane | arms held out to the sides | **100%** | 84% | 4.5° | 3.8 cm |
-| Akimbo | hands on hips | **100%** | **100%** | 4.2° | 2.9 cm |
-| Zombie | torso leaned 17° forward, arms raised in front | 66% | 44% | 6.4° | 4.8 cm |
-| **All 9** | | **96.2%** | **87.5%** | 4.3° | 3.2 cm |
+| Neutral | baseline walk | **100%** | 75% | 4.2° | 2.6 cm |
+| Elated | bouncy, energetic | 91% | 53% | 4.9° | 3.5 cm |
+| March | raised knees, arm swing | **100%** | 88% | 4.4° | 2.8 cm |
+| High knees | exaggerated knee lift | **100%** | 78% | 5.0° | 3.2 cm |
+| Strutting | swaggering walk | 88% | 69% | 4.5° | 2.9 cm |
+| Robot | stiff, mechanical | **100%** | 81% | 3.7° | 2.4 cm |
+| Aeroplane | arms held out to the sides | **100%** | **91%** | 5.4° | 3.6 cm |
+| Akimbo | hands on hips | **100%** | 69% | 4.7° | 2.6 cm |
+| Zombie | torso leaned forward, arms raised in front | **100%** | 69% | 4.9° | 4.0 cm |
+| **All 9** | | **97.6%** | **74.7%** | 4.6° | 3.1 cm |
 
 *288 robots (32 per style), each playing its whole 20 s clip from the first frame: twice the
 length of the 10 s training episodes. Every robot starts with a small random offset from the
 reference pose. "Randomized" means randomized friction, mass and motor
 gains, sensor noise and pushes of up to 0.3 m/s every 2–5 s. Joint and body errors are for
-nominal physics.*
+nominal physics. The legs touch each other 0.0% (nominal) and 0.2% (randomized) of the time.*
 
 ![Per-style evaluation: clips completed and body-position error](media/track_styles_eval.png)
 
-**Why Zombie is the hardest.** In the reference, the robot's centre of mass sits on average
-12 cm ahead of its ankles, against 3 cm for the neutral walk: the motion keeps Sprout balanced
-near the front edge of its feet, so a small disturbance tips it forward. That's a limit of
-retargeting a human pose onto a robot with different mass distribution, not of the policy.
-The fix would be a retargeting objective that also keeps the centre of mass over the feet.
+#### Legs that passed through each other
+
+Pushing an earlier version in the live viewer showed a problem the numbers didn't: to catch
+itself, the robot stepped one leg straight *through* the other. Two causes stacked up:
+
+1. **The physics allowed it.** The Sprout model gives every robot geometry `contype="0"`, so the
+   robot only collides with the floor, never with itself.
+2. **The data asked for it.** People walk with their feet nearly on one line, and Sprout's shins
+   and shoes are much wider than a person's. After retargeting, the two legs intersected in
+   16–100% of reference frames, up to 7 cm deep, and the policy was rewarded for copying that.
+
+The fix works on both levels. In simulation, the left leg's geometry now collides with the
+right's (and arms and torso stay collision-free, so it costs about 15% speed). In retargeting,
+the foot targets move 5 cm outward before the IK, with a 1 cm clearance limit as a safety net;
+overlap in the references dropped to 0–0.1% of frames and foot sliding went *down*. The quality
+gate now rejects clips whose legs intersect, and the evaluation reports how often the legs touch.
+
+The old policy, evaluated with collisions on (and the corrected clips), completed only 47% of
+clips instead of 96%, so part of its score had depended on legs passing through each other.
+Retrained from scratch, the new policy completes 98%. Under pushes it completes 75% instead of
+88%; the old policy could recover with steps that are now physically blocked.
 
 ![Multi-style training curves](media/track_styles_curves.png)
 
 *Training on 504 parallel robots (faint: every iteration; solid: moving average). Episode length
 levels off near 6 of 10 s because adaptive sampling keeps starting robots at the moments they
 fail most, under randomized physics and pushes; the full-clip evaluation above is the real
-measure. The dashed line marks the fine-tune on the corrected clips (see the problems table).*
+measure. Training ran for 10,000 iterations, then 3,000 more (dashed line). Clip-level results
+swing between nearby checkpoints, so the published policy is the checkpoint (iteration 10,750)
+that scored best on a separate evaluation seed; the tables use a different seed.*
 
 ### Engineering problems solved
 
 | Problem | Diagnosis | Fix |
 |---|---|---|
 | The left elbow bent backwards onto its hard stop for a whole clip (march, akimbo) | IK is warm-started from the previous frame. From Sprout's straight-armed zero pose an elbow has no preferred bend direction, so it took the wrong branch and stayed there. | Seed the IK with elbows slightly bent the correct way. For one clip, also start the solve later, from an easier pose. |
-| Zombie (arms raised forward) failed from its first frame every time: 0% completion | The arm reference jumped at 44 rad/s between frames 0 and 1. GMR caps the IK iterations per frame, enough when warm-started from the previous frame but not from the zero pose, so frame 0 was left half-solved and frame 1 snapped to the real solution. Training starts at random frames, which hid the bug; evaluation starts at frame 0. | Converge the IK on frame 0 before recording (the rest of every clip is unchanged), then fine-tune the policy for 1,500 iterations on the corrected start. The quality gate missed it because it checked the 99th-percentile joint speed, and a one-frame jump hides in a percentile; it now also checks the single worst frame (the broken clip asked for 2.8× the motor limit). |
+| Zombie (arms raised forward) failed from its first frame every time: 0% completion | The arm reference jumped at 44 rad/s between frames 0 and 1. GMR caps the IK iterations per frame, enough when warm-started from the previous frame but not from the zero pose, so frame 0 was left half-solved and frame 1 snapped to the real solution. Training starts at random frames, which hid the bug; evaluation starts at frame 0. | Converge the IK on frame 0 before recording (the rest of every clip is unchanged). The quality gate missed it because it checked the 99th-percentile joint speed, and a one-frame jump hides in a percentile; it now also checks the single worst frame (the broken clip asked for 2.8× the motor limit). |
 | Ankle joints up to 1.5× faster than the motors allow | The ankle angle follows the toe orientation, which carries mocap jitter. | Low-pass filter only the ankle angles (σ = 33 ms). Smoothing all joints was tried and rejected: it breaks the root/leg cancellation that keeps planted feet still, and foot sliding rose 20–45%. |
 | Every 100STYLE clip failed the foot-slide check | The check measured the ankle, which moves during normal heel-to-toe rolling. | Added a contact-point slide metric (heel, sole and toe while touching the floor). By that measure, 5 of the 9 selected clips slide less than the LAFAN1 walk that trained to 100% completion, and none slides more than 1.4× as much. |
+| The legs passed through each other, most visibly when pushed | No self-collision in the robot model, and references that put the feet closer together than Sprout's legs allow (see above). | Leg-to-leg collision in simulation, a wider stance and a clearance limit in retargeting, an overlap check in the quality gate and the evaluation. |
+| Per-style results jumped between checkpoints (one style 100% → 38% after more training) | With nominal physics, the 32 robots on a clip differ only by a tiny start offset, so they pass or fail one hard moment together: each style is close to a single trial. | Score saved checkpoints on one evaluation seed, pick the best, and report on a different seed. |
 | Learning slowed to a crawl after about 500 iterations | The KL-adaptive learning rate sank to about 5e-5 and stayed there. | Configurable `min_lr` floor (1e-4). |
 | The 1.5 GB dataset downloaded at 25 KB/s | Slow server, and only about 1% of the archive was needed. | [fetch_100style.py](retarget/fetch_100style.py) reads the zip's table of contents over HTTP range requests and downloads only the selected clips. |
 
 ### Single-clip baseline
 
 A 30 s walk from LAFAN1, evaluated from frame 0 over the whole clip, which is 3× longer than the
-10 s training episodes:
+10 s training episodes (trained and evaluated before leg-to-leg collision was added):
 
 | Test (64 robots) | Clip completed | Joint error | Body-position error |
 |---|---|---|---|
@@ -201,9 +223,9 @@ python scripts/export.py --checkpoint ... --out exported/    # ONNX + TorchScrip
 MUJOCO_GL=egl .venv-gmr/bin/python retarget/style100_to_sprout.py Neutral_FW --seconds 20 --video
 python retarget/check_clip.py data/retargeted/100style/*.npz
 python scripts/train.py --config configs/track_styles.yaml
-python scripts/train.py --config configs/track_styles.yaml --resume logs/<run>/model_10000.pt --max-iterations 1500
-python scripts/plot_progress.py logs/<run> logs/<fine-tune run> --labels "fine-tune" --out media/track_styles_curves.png
-python scripts/play_track.py --checkpoint logs/<run>/model_11500.pt --eval --robots 288 --plot media/track_styles_eval.png
+python scripts/train.py --config configs/track_styles.yaml --resume logs/<run>/model_10000.pt --max-iterations 3000
+python scripts/plot_progress.py logs/<run> logs/<continued run> --labels "continued training" --out media/track_styles_curves.png
+python scripts/play_track.py --checkpoint logs/<continued run>/model_10750.pt --eval --robots 288 --plot media/track_styles_eval.png
 python scripts/play_track.py --checkpoint ... --viewer      # arrows switch style, G ghost, P push, R restart, Q quit
 MUJOCO_GL=egl python scripts/record_styles.py --checkpoint ... --gif media/track_styles.gif
 ```
@@ -227,8 +249,10 @@ tests/          unit tests (physics setup, GAE, normalization, PPO, export parit
   validation on hardware. The next step is a sim-to-sim check in fauna-lab's Isaac Lab environment.
 - **Push recovery while imitating** is the weakest point: most failures under pushes start with a
   hand drifting off its reference.
-- **Retargeting ignores balance.** Styles that shift the centre of mass far forward (Zombie) are
-  near the limit of what Sprout's feet can support; a centre-of-mass term in the IK would help.
+- **Self-collision covers the legs only.** Arms can still pass through the torso; none of the 9
+  styles needs it, but arm-heavy motions (dance, gestures) would.
+- **Retargeting matches poses, not dynamics.** It ignores balance and contact forces; a
+  centre-of-mass term in the IK would make demanding styles easier to follow.
 - **Next:** more motion types (dance, gestures) from openly licensed data, a mirror-symmetry loss,
   and a single policy that switches styles on command.
 
