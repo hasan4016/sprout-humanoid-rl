@@ -23,6 +23,8 @@ class PPOConfig:
     learning_rate: float = 1e-3
     schedule: str = "adaptive"  # "adaptive" (KL-based) or "fixed"
     desired_kl: float = 0.01
+    min_lr: float = 1e-5  # floor for the adaptive schedule (it can otherwise stall learning)
+    max_lr: float = 1e-2
     gamma: float = 0.99
     lam: float = 0.95
     clip_param: float = 0.2
@@ -243,9 +245,9 @@ class PPO:
                 epoch_kl.clear()
                 if cfg.schedule == "adaptive":
                     if mean_kl > cfg.desired_kl * 2.0:
-                        self.lr = max(1e-5, self.lr / 1.5)
+                        self.lr = max(cfg.min_lr, self.lr / 1.5)
                     elif mean_kl < cfg.desired_kl / 2.0:
-                        self.lr = min(1e-2, self.lr * 1.5)
+                        self.lr = min(cfg.max_lr, self.lr * 1.5)
                     for g in self.optimizer.param_groups:
                         g["lr"] = self.lr
         st.step = 0

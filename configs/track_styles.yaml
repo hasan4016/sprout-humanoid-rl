@@ -1,0 +1,42 @@
+# Multi-style motion tracking: ONE policy imitates 9 walking styles from 100STYLE (CC BY 4.0,
+# Mason et al. 2022), retargeted with retarget/style100_to_sprout.py. Tuned for the Mac mini M4
+# (9 workers x 56 robots). On a laptop use e.g. --num-workers 3.
+task: track
+seed: 1
+num_workers: 9
+max_iterations: 10000
+save_interval: 250
+log_dir: logs
+run_name: track_styles
+device: cpu
+torch_threads: 1
+learn_threads: 4
+
+env:
+  num_envs: 56
+  motions:
+    - data/retargeted/100style/neutral.npz
+    - data/retargeted/100style/elated.npz
+    - data/retargeted/100style/march.npz
+    - data/retargeted/100style/highknees.npz
+    - data/retargeted/100style/strutting.npz
+    - data/retargeted/100style/robot.npz
+    - data/retargeted/100style/zombie.npz
+    - data/retargeted/100style/aeroplane.npz
+    - data/retargeted/100style/akimbo.npz
+  episode_length_s: 10.0
+  action_scale: 0.25
+  push_vel: 0.3
+  adaptive_sampling: true
+  rewards: {}
+
+ppo:
+  num_steps_per_env: 24
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 1.0e-3
+  min_lr: 1.0e-4           # the single-clip run's adaptive LR sank to ~5e-5 and learning crawled
+  entropy_coef: 0.005
+  gamma: 0.99
+  actor_hidden_dims: [512, 256, 128]   # more motions -> a bit more capacity
+  critic_hidden_dims: [512, 256, 128]

@@ -1,6 +1,6 @@
 """Run a trained policy: interactive viewer, MP4 video, or quantitative evaluation.
 
-    # interactive (arrow keys: forward/back & turn, , . : sidestep, space: stop)
+    # interactive (arrows: forward/back & turn, , . : sidestep, space: stop, P: push, Q: quit)
     python scripts/play.py --checkpoint logs/<run>/model_6000.pt --viewer
     # video with a scripted command sequence
     MUJOCO_GL=egl python scripts/play.py --checkpoint ... --video videos/demo.mp4
@@ -43,6 +43,16 @@ def make_env(cfg: dict, num_envs: int, randomize: bool, seed: int = 0):
     return _make_env(cfg, num_envs, randomize, seed)
 
 
+def exit_after_viewer():
+    """Leave right after the viewer window closes. Normal interpreter shutdown can segfault in
+    MuJoCo's GLFW viewer on Wayland desktops, after all work is done; skipping the teardown avoids it."""
+    import os
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
+
+
 def scripted_command(t: float) -> np.ndarray:
     for dur, vx, vy, wz in DEMO_SCRIPT:
         if t < dur:
@@ -83,35 +93,64 @@ def run_video(ac, cfg, out: str, fps: int = 50):
 
 
 def run_viewer(ac, cfg):
+    """Live MuJoCo window. Arrows: forward/back and turn; , . : sidestep; space: stop; P: push; Q: quit."""
+    import mujoco
     import mujoco.viewer
 
     env = make_env(cfg, 1, randomize=False)
+    d = env.datas[0]
     cmd = np.zeros(3)
     keys = {265: (0, 0.1), 264: (0, -0.1), 263: (2, 0.2), 262: (2, -0.2), 44: (1, 0.1), 46: (1, -0.1)}
+    state = {"quit": False, "push": False, "falls": 0, "msg": ""}
 
     def on_key(k):
         if k == 32:
             cmd[:] = 0
         elif k in keys:
             i, dv = keys[k]
-            cmd[i] = np.round(cmd[i] + dv, 2)
-        print(f"command vx={cmd[0]:+.1f} vy={cmd[1]:+.1f} wz={cmd[2]:+.1f}")
+            cmd[i] = np.clip(np.round(cmd[i] + dv, 2), *[(-0.5, 1.0), (-0.4, 0.4), (-1.0, 1.0)][i])
+        elif k == ord("P"):
+            state["push"] = True
+        elif k == ord("Q"):
+            state["quit"] = True
 
-    with mujoco.viewer.launch_passive(env.model, env.datas[0], key_callback=on_key) as v:
+    rng = np.random.default_rng()
+    with mujoco.viewer.launch_passive(env.model, d, key_callback=on_key, show_left_ui=False,
+                                      show_right_ui=False) as v:
         v.opt.geomgroup[1] = 0
-        while v.is_running():
+        v.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        v.cam.trackbodyid = env.torso_body
+        v.cam.distance, v.cam.elevation, v.cam.azimuth = 2.5, -15, 135
+        while v.is_running() and not state["quit"]:
             t0 = time.time()
-            env.set_commands(cmd[None])
-            obs, _ = env.get_obs()
-            with torch.no_grad():
-                env.step(ac.act_inference(torch.as_tensor(obs)).numpy())
+            with v.lock():
+                if state["push"]:
+                    kick = rng.uniform(-0.6, 0.6, 2)
+                    d.qvel[0:2] += kick
+                    state["push"], state["msg"] = False, f"pushed {np.linalg.norm(kick):.2f} m/s"
+                env.set_commands(cmd[None])
+                obs, _ = env.get_obs()
+                with torch.no_grad():
+                    _, _, _, done, info = env.step(ac.act_inference(torch.as_tensor(obs)).numpy())
+                if done[0] and not info["time_outs"][0]:
+                    state["falls"] += 1
+                    state["msg"] = f"fell: {info['fall_reasons'][0]} (respawned)"
+            v.set_texts([
+                (None, mujoco.mjtGridPos.mjGRID_TOPLEFT,
+                 "command\nforward\nsideways\nturn\n\nmeasured speed\nfalls",
+                 f"\n{cmd[0]:+.1f} m/s\n{cmd[1]:+.1f} m/s\n{cmd[2]:+.1f} rad/s\n\n"
+                 f"{env.base_lin_vel[0, 0]:+.2f} m/s\n{state['falls']}"),
+                (None, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT,
+                 "arrows\n, .\nspace\nP\nQ", "forward / back, turn\nsidestep\nstop\npush the robot\nquit"),
+                (None, mujoco.mjtGridPos.mjGRID_TOPRIGHT, state["msg"], ""),
+            ])
             v.sync()
             time.sleep(max(0.0, env.dt - (time.time() - t0)))
 
 
-def run_eval(ac, cfg, episodes: int, seed: int):
-    """Robots with randomized physics and pushes follow random commands for a full episode."""
-    env = make_env(cfg, episodes, randomize=True, seed=seed)
+def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
+    """Robots follow random commands for a full episode, with randomized physics and pushes by default."""
+    env = make_env(cfg, episodes, randomize=randomize, seed=seed)  # randomize=False also disables pushes and noise
     steps = env.cfg.max_episode_steps
     alive = np.ones(episodes, dtype=bool)
     lin_err, yaw_err = [], []
@@ -126,7 +165,8 @@ def run_eval(ac, cfg, episodes: int, seed: int):
         yaw_err.append(np.abs(cmd[survived, 2] - env.base_ang_vel[survived, 2]))
         alive &= ~(done & ~info["time_outs"])
     lin, yaw = np.concatenate(lin_err), np.concatenate(yaw_err)
-    print(f"episodes: {episodes} x {env.cfg.episode_length_s:.0f}s, pushes up to {env.cfg.push_vel} m/s")
+    cond = f"randomized physics, pushes up to {env.cfg.push_vel} m/s" if randomize else "nominal physics"
+    print(f"episodes: {episodes} x {env.cfg.episode_length_s:.0f}s, {cond}")
     print(f"survival rate:            {alive.mean() * 100:.1f}%")
     print(f"lin. velocity error (xy): {lin.mean():.3f} m/s (median {np.median(lin):.3f})")
     print(f"yaw rate error:           {yaw.mean():.3f} rad/s (median {np.median(yaw):.3f})")
@@ -138,6 +178,7 @@ def main():
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--video")
     ap.add_argument("--eval", action="store_true")
+    ap.add_argument("--nominal", action="store_true", help="eval without domain randomization or pushes")
     ap.add_argument("--episodes", type=int, default=64)
     ap.add_argument("--seed", type=int, default=123)
     args = ap.parse_args()
@@ -145,9 +186,10 @@ def main():
     if args.video:
         run_video(ac, cfg, args.video)
     if args.eval:
-        run_eval(ac, cfg, args.episodes, args.seed)
+        run_eval(ac, cfg, args.episodes, args.seed, randomize=not args.nominal)
     if args.viewer:
         run_viewer(ac, cfg)
+        exit_after_viewer()
     if not (args.video or args.eval or args.viewer):
         ap.error("pass --viewer, --video PATH or --eval")
 

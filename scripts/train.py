@@ -80,6 +80,7 @@ def main():
     writer = SummaryWriter(str(run_dir))
     csv_file = open(run_dir / "progress.csv", "w", newline="")
     csv_writer = None
+    pending: list[dict] = []  # rows held back until the CSV header is known
 
     def save(it: int):
         path = run_dir / f"model_{it}.pt"
@@ -137,9 +138,16 @@ def main():
                 if k != "iteration":
                     writer.add_scalar(("Train/" if "/" not in k else "") + k, v, it + 1)
             if csv_writer is None:
-                csv_writer = csv.DictWriter(csv_file, fieldnames=list(row), extrasaction="ignore")
-                csv_writer.writeheader()
-            csv_writer.writerow(row)
+                # The header is fixed by the first row written, and the reward-term columns only exist
+                # once an episode has ended (not yet in the first iterations, e.g. after --resume),
+                # so hold rows back until one has them.
+                pending.append(row)
+                if ep_info or len(pending) >= 100:
+                    csv_writer = csv.DictWriter(csv_file, fieldnames=list(row), extrasaction="ignore")
+                    csv_writer.writeheader()
+                    csv_writer.writerows(pending)
+            else:
+                csv_writer.writerow(row)
             csv_file.flush()
 
             if (it + 1) % 10 == 0 or it == start_it:

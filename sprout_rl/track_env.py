@@ -162,6 +162,7 @@ class SproutTrackEnv:
         self.bin_len = max(1, int(round(cfg.adaptive_bin_s / self.dt)))
         self.num_bins = int(np.ceil(len(lib.joint_pos) / self.bin_len))
         self.bin_fail = np.zeros(self.num_bins)
+        self.clip_offset = 0  # evaluation: robot i plays clip (i + clip_offset) mod N
         self.reset_all()
 
     # ----------------------------------------------------------------------------------- reset
@@ -173,12 +174,12 @@ class SproutTrackEnv:
         self._compute_obs()
         return self._obs, self._priv
 
-    def _sample_starts(self, k: int) -> tuple[np.ndarray, np.ndarray]:
-        lib, rng = self.lib, self.rng
+    def _sample_starts(self, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        lib, rng, k = self.lib, self.rng, len(ids)
         # last frame a start may use: 1 s before each clip's end (or the clip's first half if shorter)
         latest = np.maximum(lib.lengths - int(1.0 / self.dt), lib.lengths // 2)
-        if not self.cfg.random_start:
-            return rng.choice(lib.num_clips, k, p=lib.lengths / lib.lengths.sum()), np.zeros(k, dtype=int)
+        if not self.cfg.random_start:  # evaluation: robot i plays clip i mod N from its first frame
+            return (ids + self.clip_offset) % lib.num_clips, np.zeros(k, dtype=int)
         if self.cfg.adaptive_sampling and self.bin_fail.sum() > 0:
             # a start bin is weighted by the failures in it and just after it
             w = self.bin_fail + 0.5 * np.r_[self.bin_fail[1:], 0] + 0.25 * np.r_[self.bin_fail[2:], 0, 0]
@@ -197,7 +198,7 @@ class SproutTrackEnv:
         k = len(ids)
         if k == 0:
             return
-        clip, t = self._sample_starts(k)
+        clip, t = self._sample_starts(ids)
         self.clip[ids], self.t[ids] = clip, t
         fi = lib.frame_index(clip, t)
         yaw = rng.uniform(-cfg.init_yaw_noise, cfg.init_yaw_noise, k)

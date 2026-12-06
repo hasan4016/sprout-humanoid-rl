@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from play import load_policy, make_env  # noqa: E402
+from play import exit_after_viewer, load_policy, make_env  # noqa: E402
 
 GHOST_SECONDS = 3.0
 GHOST_RGBA = (0.9, 0.15, 0.1, 0.55)
@@ -316,3 +316,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    exit_after_viewer()

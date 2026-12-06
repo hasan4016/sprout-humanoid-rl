@@ -86,7 +86,7 @@ def test_adaptive_sampling_prefers_failing_bins(clip):
     e = make(clip, num_envs=1)
     e.bin_fail[:] = 0
     e.bin_fail[2] = 100.0
-    _, t = e._sample_starts(2000)
+    _, t = e._sample_starts(np.arange(2000))
     in_bin = ((t >= 2 * e.bin_len) & (t < 3 * e.bin_len)).mean()
     assert in_bin > 0.5
     assert (t <= e.lib.lengths[0] - int(1 / e.dt)).all()
