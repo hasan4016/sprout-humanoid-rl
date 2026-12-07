@@ -32,6 +32,7 @@ dependency.
 | Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **22 min** (Mac mini M4) |
 | Smooth walking (fine-tuned) | Motor-command vibration (power above 5 Hz) cut **7×**, from 17% to 2.5%; 100% survival on nominal physics, 94.9% with randomized physics and hard pushes | +36M steps, +24 min |
 | Realistic motors (fauna-lab DC motor model, 5–10 ms delay) | Smooth policy fine-tuned with the motor model: **96.0%** survival with randomized physics and pushes, 99.6% nominal; jitter 2.6% | +18M steps, +13 min |
+| Sim-to-sim (fauna-lab's Isaac Lab policy run on this MuJoCo model) | Walks unchanged: **100%** survival with randomized physics and pushes (0 falls in 1,024), better than our own policy on almost every metric | no training |
 | Imitating one human walk (30 s clip) | **100%** clip completion; 4.6° joint error, 2.8 cm body-position error | 73M steps, 57 min |
 | Imitating **9 walking styles with one policy** | **98%** clip completion over 20 s clips (7 of 9 styles at 100%, none below 88%); 4.6° joint error, 3.1 cm body-position error. 75% with randomized physics and pushes | 130M steps, **2 h 3 min** (Mac mini M4) |
 
@@ -228,6 +229,63 @@ any policy under the realistic model, which makes it possible to measure the gap
 The recommended policy for hardware-like use is
 [exported/walk_smooth_dc](exported/walk_smooth_dc), trained and evaluated with the motor model.
 
+### Sim-to-sim: fauna-lab's own policy on this MuJoCo robot
+
+fauna-lab ships an example walking policy trained in Isaac Lab (PhysX physics, 4,096 robots, 20,000
+iterations, rough terrain). Running it here, unchanged, tests two things at once: whether this MuJoCo
+model behaves like the robot it was trained on, and how a policy from a different physics engine
+copes. It is the same kind of check a real robot makes, one step earlier.
+
+[fauna_policy.py](sprout_rl/fauna_policy.py) rebuilds its network (a HIM policy: an estimator reads
+the last 6 observations and infers the body velocity, the actor drives all 27 joints) and feeds it
+the observation it was trained on. Two conventions are written down nowhere in fauna-lab, and both
+had to be found before it could stand:
+
+- **Joint order.** Isaac Lab lists joints breadth-first over the robot's link tree, with sibling
+  joints sorted by name; MuJoCo uses depth-first. The order was read off the checkpoint itself:
+  left/right partners end up with near-identical learned action noise and input weights, which
+  reveals the pairs; inputs the policy relies on grow large weights while ignored ones (neck,
+  wrists, grippers) keep their initial size, which tells legs from arms. With that order, the
+  policy's velocity estimator matched the true velocity of a walking robot within 0.05 m/s (it
+  read 0 m/s with the naive order).
+- **IMU frame.** Angular velocity and gravity are both measured in the `imu_link` frame, the torso
+  turned 180° about the vertical. In MuJoCo that must be read as the body frame (`mjOBJ_XBODY`):
+  the IMU link has no mass, and its inertial frame is turned another 180°. With that single sign
+  error on the roll and pitch rates, the policy fell faster (1.1 s) than with no actions at all
+  (1.4 s); with it fixed, it walks.
+
+![fauna-lab's policy next to ours, same commands](media/sim2sim_compare.gif)
+
+![All metrics: our final policy vs fauna-lab's, both in MuJoCo](media/sim2sim_metrics.png)
+
+| Realistic motors, same evaluation | Ours (trained in MuJoCo) | fauna-lab (trained in Isaac Lab) |
+|---|---|---|
+| Survival, randomized physics + pushes (1,024 robots) | 96.0% (41 falls) | **100% (0 falls)** |
+| Survival, nominal physics (256 robots) | 99.6% | **100%** |
+| Velocity error, randomized | 0.177 m/s | **0.131 m/s** |
+| Command jitter, randomized | 6.6% | **1.7%** |
+
+- **What it shows:** fauna-lab's policy and our final policy, run through exactly the same
+  evaluation (same robots, seeds, pushes, randomization and DC motor model), so every difference
+  comes from the policy.
+- **What we learn:**
+  - The transfer works: a policy trained in a different physics engine walks on this MuJoCo model
+    without any retraining, and does not fall once in 1,024 randomized episodes. That is evidence
+    that the model, the PD gains, the motor model and the observation pipeline match fauna-lab's
+    robot.
+  - It also outperforms our best policy on almost every metric (only our nominal turn-rate error,
+    0.081 vs 0.092 rad/s, is better). The difference in falls, 0 vs 41, is far beyond chance
+    (Fisher exact test, p < 10⁻¹²). The gap is what large-scale training buys: about 100× more
+    experience, rough terrain, a velocity estimator and a mirror-symmetry loss.
+  - Sim-to-sim debugging is mostly about conventions, not physics: joint order and one sensor frame
+    decided between falling in a second and never falling.
+- **Why this graph:** it measures our MuJoCo setup against an independent reference, and shows how
+  far our own training still is from a production-grade walking policy.
+
+The checkpoint isn't redistributed here: it is loaded from a fauna-lab clone in `third_party/`
+(`git clone https://github.com/Fauna-Robotics/fauna-lab third_party/fauna-lab`, with its Git LFS
+files).
+
 ## Skill 2: imitating human motion
 
 ### Data pipeline
@@ -366,6 +424,16 @@ python scripts/play.py --checkpoint ... --dc-motors --eval --episodes 1024 --see
 python scripts/train.py --config configs/walk_smooth_dc.yaml --resume logs/<smooth_ft2 run>/model_6000.pt
 ```
 
+**Sim-to-sim** (needs a fauna-lab clone with its Git LFS files in `third_party/fauna-lab`)
+
+```bash
+python scripts/play.py --fauna-walk --viewer                 # fauna-lab's walk policy in MuJoCo; same keys as above
+python scripts/play.py --fauna-walk --eval --episodes 1024 --seed 7 --json logs/eval/final/fauna_dc_rand.json
+python scripts/plot_smooth.py --runs logs/eval/final/smoothdc_dc logs/eval/final/fauna_dc --colors aqua yellow \
+    --labels "ours" "fauna-lab" --metrics media/sim2sim_metrics.png --spectrum none
+MUJOCO_GL=egl python scripts/compare_walk.py --a <walk_smooth_dc>.pt --b fauna --colors aqua yellow --gif media/sim2sim_compare.gif
+```
+
 **Motion imitation** (retargeting runs in a separate environment; see [retarget/README.md](retarget/README.md))
 
 ```bash
@@ -383,13 +451,13 @@ MUJOCO_GL=egl python scripts/record_styles.py --checkpoint ... --gif media/track
 ## Repository structure
 
 ```
-sprout_rl/      environments (walk, track), motion library, PPO, vectorized rollouts
+sprout_rl/      environments (walk, track), motion library, PPO, vectorized rollouts, fauna-lab policy adapter
 scripts/        train, play/eval, live viewers, video tools, export
 retarget/       mocap download, retargeting (LAFAN1, 100STYLE), data-quality checks
 configs/        walk.yaml, walk_mac.yaml, walk_smooth*.yaml (incl. walk_smooth_dc), walk_balanced.yaml, track_walk.yaml, track_styles.yaml
 assets/sprout/  Sprout MJCF and meshes (CC BY 4.0, from fauna-lab)
 exported/       walking policies: original, smooth, smooth + realistic motors (ONNX, TorchScript, metadata)
-tests/          unit tests (physics setup, GAE, normalization, PPO, export parity, tracking env)
+tests/          unit tests (physics setup, GAE, normalization, PPO, export parity, tracking env, sim-to-sim)
 ```
 
 ## Limitations and next steps
@@ -399,9 +467,12 @@ tests/          unit tests (physics setup, GAE, normalization, PPO, export parit
   but with realistic motors the two are level. Candidates are a push-strength curriculum.
 - **Flat ground only.** Rough terrain and stairs need height-field terrain and a curriculum.
 - **Sim-to-real gaps.** Motor delay and the torque-speed curve are now modelled (fauna-lab's
-  values), but sensor latency, joint friction and backlash are not, and nothing has been validated
-  on hardware. The next step is a sim-to-sim check: run fauna-lab's own walking policy in this
-  MuJoCo setup.
+  values), and fauna-lab's own policy walks on this model unchanged (sim-to-sim). Sensor latency,
+  joint friction and backlash are not modelled, and nothing has been validated on hardware.
+- **Our training vs fauna-lab's.** Their policy beats ours on almost every metric in our own
+  simulator. The likely ingredients, in order of cost: a mirror-symmetry loss, a velocity
+  estimator from observation history, rough terrain, and far more experience. The next step is to
+  add them one at a time and measure each against their policy.
 - **Push recovery while imitating** is the weakest point: most failures under pushes start with a
   hand drifting off its reference.
 - **Self-collision covers the legs only.** Arms can still pass through the torso; none of the 9
@@ -418,6 +489,10 @@ tests/          unit tests (physics setup, GAE, normalization, PPO, export parit
   [fauna-lab](https://github.com/Fauna-Robotics/fauna-lab). See [assets/LICENSE](assets/LICENSE)
   and [assets/sprout/NOTICE](assets/sprout/NOTICE). This project isn't affiliated with Fauna
   Robotics or Amazon, and no trademark rights are granted.
+- **fauna-lab walk policy** (used for the sim-to-sim check, not redistributed): Copyright
+  Amazon.com, Inc. or its affiliates, licensed under the
+  [Apache License 2.0](https://github.com/Fauna-Robotics/fauna-lab/blob/main/LICENSE), from
+  [fauna-lab](https://github.com/Fauna-Robotics/fauna-lab).
 - **100STYLE dataset:** I. Mason, S. Starke, T. Komura, *Real-Time Style Modelling of Human
   Locomotion via Feature-Wise Transformations and Local Motion Phases*, Proc. ACM CGIT 2022
   ([doi:10.1145/3522618](https://doi.org/10.1145/3522618)), licensed under

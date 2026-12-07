@@ -26,6 +26,9 @@ import numpy as np  # noqa: E402
 # Fixed per policy, in run order: before = orange, smooth = blue (as in compare_walk.py), third = aqua.
 # The first three categorical slots of the reference palette validate as a set (colour-blind safe).
 COLORS = ("#f47230", "#257de0", "#00b894")
+# --colors picks by name instead, so a policy keeps its colour across charts. Yellow (the palette's
+# next slot) is fauna-lab's policy; it is adjacent to aqua in the validated order.
+NAMED_COLORS = {"orange": "#f47230", "blue": "#257de0", "aqua": "#00b894", "yellow": "#f2a600"}
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 CONDITIONS = (("nom", "nominal\nphysics"), ("rand", "randomized\n+ pushes"))
 NOTE = ""  # set by --note, shown before the panel subtitle
@@ -154,8 +157,13 @@ def main():
     ap.add_argument("--metrics", default="media/walk_smooth_metrics.png")
     ap.add_argument("--spectrum", default="media/walk_smooth_spectrum.png")
     ap.add_argument("--note", default="", help="text before the subtitle, e.g. the motor model")
+    ap.add_argument("--colors", nargs="+", choices=sorted(NAMED_COLORS), help="one colour name per run")
     args = ap.parse_args()
-    global NOTE
+    global NOTE, COLORS
+    if args.colors:
+        if len(args.colors) != len(args.runs):
+            ap.error("give one --colors name per run")
+        COLORS = tuple(NAMED_COLORS[c] for c in args.colors)
     NOTE = f"{args.note} · " if args.note else ""
     style()
     if not 2 <= len(args.runs) <= len(COLORS) or len(args.labels) != len(args.runs):

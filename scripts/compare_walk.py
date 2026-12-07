@@ -16,34 +16,44 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-import torch
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from play import DEMO_SCRIPT, load_policy, make_env, scripted_command  # noqa: E402
+from play import DEMO_SCRIPT, controller_for, load_policy, make_env, scripted_command  # noqa: E402
+from sprout_rl.fauna_policy import WALK_CHECKPOINT  # noqa: E402
 from sprout_rl import robot  # noqa: E402
 from record_progress import font  # noqa: E402
 
 COLORS = ("#f47230", "#257de0")  # a = orange, b = blue (validated categorical slots 2 and 1)
+# --colors keeps a policy's colour across figures (as in plot_smooth.py): final policy = aqua, fauna-lab = yellow
+NAMED_COLORS = {"orange": "#f47230", "blue": "#257de0", "aqua": "#00b894", "yellow": "#f2a600"}
+ENV_CONFIG = "configs/walk_smooth_dc.yaml"  # env settings for "fauna" (set by --env-config)
+
+
+def load(spec: str):
+    """(policy, config) for a checkpoint path, or for "fauna": fauna-lab's walk policy (sim-to-sim)."""
+    if spec == "fauna":
+        import yaml
+
+        return str(WALK_CHECKPOINT), yaml.safe_load(Path(ENV_CONFIG).read_text())
+    return load_policy(spec)
 
 
 def rollout(ckpt: str, seconds: float, renderer=None, cam=None, opt=None):
     """Run one robot through the demo command script; returns frames and per-step signals."""
-    ac, cfg = load_policy(ckpt)
+    ac, cfg = load(ckpt)
     env = make_env(cfg, 1, randomize=False)
+    ctrl = controller_for(ac, env)
     knee = env.cfg.action_scale  # joint-target offset = action_scale * action
     k_idx = robot.LEG_JOINTS.index("left_knee_joint")
     frames, target, wobble = [], [], []
-    obs, _ = env.get_obs()
     for step in range(int(seconds / env.dt)):
         env.set_commands(scripted_command(step * env.dt)[None])
-        obs, _ = env.get_obs()
-        with torch.no_grad():
-            act = ac.act_inference(torch.as_tensor(obs)).numpy()
-        obs, _, _, done, _ = env.step(act)
+        _, _, _, done, _ = env.step(*ctrl(env))
+        ctrl.reset(np.flatnonzero(done))
         target.append(env.default_leg_q[k_idx] + knee * env.actions[0, k_idx])
         wobble.append(np.linalg.norm(env.base_ang_vel[0, :2]))
         if renderer is not None and step % 2 == 0:  # 50 Hz -> 25 fps
@@ -83,20 +93,26 @@ def plot(a, b, labels, dt, out, t0=3.0, t1=6.0):
 
 
 def main():
+    global COLORS, ENV_CONFIG
     ap = argparse.ArgumentParser()
-    ap.add_argument("--a", required=True, help="first checkpoint (left)")
-    ap.add_argument("--b", required=True, help="second checkpoint (right)")
+    ap.add_argument("--a", required=True, help="first checkpoint (left), or 'fauna' for fauna-lab's walk policy")
+    ap.add_argument("--b", required=True, help="second checkpoint (right), or 'fauna'")
+    ap.add_argument("--colors", nargs=2, choices=sorted(NAMED_COLORS), help="colour names for a and b")
+    ap.add_argument("--env-config", default=ENV_CONFIG, help="env settings for 'fauna'")
     ap.add_argument("--labels", nargs=2, default=["before", "after"])
     ap.add_argument("--seconds", type=float, default=sum(s[0] for s in DEMO_SCRIPT))
     ap.add_argument("--video")
     ap.add_argument("--gif", help="also write a GIF (half resolution, 10 fps)")
     ap.add_argument("--plot")
     args = ap.parse_args()
+    ENV_CONFIG = args.env_config
+    if args.colors:
+        COLORS = tuple(NAMED_COLORS[c] for c in args.colors)
 
     w, h = 640, 480
     renderer = cam = opt = None
     if args.video:
-        _, cfg = load_policy(args.a)
+        _, cfg = load(args.a)
         m = make_env(cfg, 1, randomize=False).model
         m.vis.global_.offwidth, m.vis.global_.offheight = max(m.vis.global_.offwidth, w), max(m.vis.global_.offheight, h)
         renderer = mujoco.Renderer(m, h, w)
@@ -108,7 +124,7 @@ def main():
     runs = []
     for ck in (args.a, args.b):
         if cam is not None:
-            _, cfg = load_policy(ck)
+            _, cfg = load(ck)
             cam.trackbodyid = make_env(cfg, 1, randomize=False).torso_body
         runs.append(rollout(ck, args.seconds, renderer, cam, opt))
     dt = runs[0][3]

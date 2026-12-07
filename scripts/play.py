@@ -6,6 +6,8 @@
     MUJOCO_GL=egl python scripts/play.py --checkpoint ... --video videos/demo.mp4
     # evaluation over many robots / commands (with domain randomization and pushes)
     python scripts/play.py --checkpoint ... --eval --episodes 64
+    # fauna-lab's own walk policy (Isaac Lab) on our MuJoCo robot: sim-to-sim. Any mode above works.
+    python scripts/play.py --fauna-walk --eval --episodes 64
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sprout_rl import robot  # noqa: E402
+from sprout_rl.fauna_policy import WALK_CHECKPOINT, FaunaController  # noqa: E402
 from sprout_rl.tasks import TASKS  # noqa: E402
 from sprout_rl.tasks import make_env as _make_env  # noqa: E402
 from sprout_rl.ppo import ActorCritic, PPOConfig  # noqa: E402
@@ -42,6 +45,28 @@ def load_policy(path: str):
 
 def make_env(cfg: dict, num_envs: int, randomize: bool, seed: int = 0):
     return _make_env(cfg, num_envs, randomize, seed)
+
+
+class _OurController:
+    """Our own policies: leg actions from the env's observation, the rest of the body at its default pose."""
+
+    def __init__(self, ac):
+        self.ac = ac
+
+    def reset(self, ids) -> None:
+        pass
+
+    def __call__(self, env):
+        obs, _ = env.get_obs()
+        with torch.no_grad():
+            return self.ac.act_inference(torch.as_tensor(obs)).numpy(), None
+
+
+def controller_for(policy, env):
+    """policy: our ActorCritic, or the path of a fauna-lab walk checkpoint (sim-to-sim)."""
+    if isinstance(policy, (str, Path)):
+        return FaunaController(env, policy)
+    return _OurController(policy)
 
 
 def with_dc_motors(cfg: dict) -> dict:
@@ -86,13 +111,11 @@ def run_video(ac, cfg, out: str, fps: int = 50):
     total = sum(s[0] for s in DEMO_SCRIPT)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     writer = imageio.get_writer(out, fps=fps, quality=8, macro_block_size=1)
-    obs, _ = env.get_obs()
+    ctrl = controller_for(ac, env)
     for step in range(int(total / env.dt)):
         env.set_commands(scripted_command(step * env.dt)[None])
-        obs, _ = env.get_obs()
-        with torch.no_grad():
-            act = ac.act_inference(torch.as_tensor(obs)).numpy()
-        obs, _, _, done, _ = env.step(act)
+        _, _, _, done, _ = env.step(*ctrl(env))
+        ctrl.reset(np.flatnonzero(done))
         renderer.update_scene(d, camera=cam, scene_option=opt)
         writer.append_data(renderer.render())
         if done[0]:
@@ -124,6 +147,7 @@ def run_viewer(ac, cfg):
             state["quit"] = True
 
     rng = np.random.default_rng()
+    ctrl = controller_for(ac, env)
     with mujoco.viewer.launch_passive(env.model, d, key_callback=on_key, show_left_ui=False,
                                       show_right_ui=False) as v:
         v.opt.geomgroup[1] = 0
@@ -138,9 +162,8 @@ def run_viewer(ac, cfg):
                     d.qvel[0:2] += kick
                     state["push"], state["msg"] = False, f"pushed {np.linalg.norm(kick):.2f} m/s"
                 env.set_commands(cmd[None])
-                obs, _ = env.get_obs()
-                with torch.no_grad():
-                    _, _, _, done, info = env.step(ac.act_inference(torch.as_tensor(obs)).numpy())
+                _, _, _, done, info = env.step(*ctrl(env))
+                ctrl.reset(np.flatnonzero(done))
                 if done[0] and not info["time_outs"][0]:
                     state["falls"] += 1
                     state["msg"] = f"fell: {info['fall_reasons'][0]} (respawned)"
@@ -171,12 +194,12 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True) -> dict:
     act_hist = np.zeros((steps, episodes, env.actions.shape[1]))
     prev_dq, prev_contact, prev_sole_z = env.dq.copy(), env.contact.copy(), env.sole_pos[:, :, 2].copy()
     left, right = set(robot.leg_geoms(env.model, "left")), set(robot.leg_geoms(env.model, "right"))
-    obs, _ = env.get_obs()
+    ctrl = controller_for(ac, env)
     for k in range(steps):
-        with torch.no_grad():
-            act = ac.act_inference(torch.as_tensor(obs)).numpy()
+        act, other = ctrl(env)
         cmd = env.commands.copy()
-        obs, _, _, done, info = env.step(act)
+        _, _, _, done, info = env.step(act, other)
+        ctrl.reset(np.flatnonzero(done))
         survived = alive & ~done
         act_hist[k] = env.actions * env.cfg.action_scale  # joint-target offsets (rad)
         if k:
@@ -227,7 +250,13 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True) -> dict:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--checkpoint", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--checkpoint")
+    src.add_argument("--fauna-walk", nargs="?", const=str(WALK_CHECKPOINT), metavar="MODEL_PT",
+                     help="run fauna-lab's walk policy instead (default: its shipped example checkpoint)")
+    ap.add_argument("--env-config", default="configs/walk_smooth_dc.yaml",
+                    help="with --fauna-walk: training config whose env settings to use (default: the realistic-"
+                         "motor setup our final policy was evaluated with)")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--video")
     ap.add_argument("--eval", action="store_true")
@@ -239,7 +268,12 @@ def main():
                     help="run with fauna-lab's DC motor model and 5-10 ms motor delay, whatever the policy was "
                          "trained with")
     args = ap.parse_args()
-    ac, cfg = load_policy(args.checkpoint)
+    if args.fauna_walk:
+        import yaml
+
+        ac, cfg = args.fauna_walk, yaml.safe_load(Path(args.env_config).read_text())
+    else:
+        ac, cfg = load_policy(args.checkpoint)
     if args.dc_motors:
         cfg = with_dc_motors(cfg)
     if args.video:
@@ -250,7 +284,7 @@ def main():
             import json
 
             Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.json).write_text(json.dumps({"checkpoint": args.checkpoint, **res}))
+            Path(args.json).write_text(json.dumps({"checkpoint": args.checkpoint or args.fauna_walk, **res}))
     if args.viewer:
         run_viewer(ac, cfg)
         exit_after_viewer()
