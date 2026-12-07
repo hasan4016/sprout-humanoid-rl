@@ -33,10 +33,12 @@ def _default_rewards() -> dict[str, float]:
         "torques": -1.0e-5,
         "dof_acc": -2.5e-7,
         "action_rate": -0.01,
+        "action_smoothness": 0.0,  # second difference of the actions: oscillation (see configs/walk_smooth.yaml)
         "dof_pos_limits": -5.0,
         "feet_contact_phase": 1.0,
         "feet_swing_height": -20.0,
         "feet_slip": -0.2,
+        "feet_impact": 0.0,  # squared downward sole speed at touchdown: stomping
         "hip_pos": -1.0,
         "alive": 0.15,
         "termination": -200.0,
@@ -65,6 +67,11 @@ class EnvConfig:
     # perturbations / domain randomization
     push_interval_s: tuple[float, float] = (5.0, 10.0)
     push_vel: float = 0.5
+    # For this many seconds after a push, the terms below are not applied: smooth walking normally, but
+    # quick, hard catch steps are allowed while recovering (0 = off). Training-time only: the policy has
+    # to recognise a disturbance from its own sensors.
+    push_recovery_s: float = 0.0
+    push_recovery_terms: tuple[str, ...] = ("action_rate", "action_smoothness", "feet_impact", "dof_acc")
     friction_range: tuple[float, float] = (0.4, 1.25)
     added_mass_range: tuple[float, float] = (-1.0, 2.0)
     kp_scale_range: tuple[float, float] = (0.9, 1.1)
@@ -189,18 +196,21 @@ class SproutWalkEnv:
         n, a = self.n, NUM_ACTIONS
         self.actions = np.zeros((n, a))
         self.last_actions = np.zeros((n, a))
+        self.last_last_actions = np.zeros((n, a))
         self.commands = np.zeros((n, 3))
         self.episode_step = np.zeros(n, dtype=np.int64)
         self.phase_time = np.zeros(n)
         self.cmd_timer = np.zeros(n)
         self.push_timer = np.zeros(n)
         self.last_push = np.zeros((n, 2))
+        self.since_push = np.full(n, np.inf)
         self.friction = np.ones(n)
         self.added_mass = np.zeros(n)
         self.kp_scale = np.ones(n)
         self.kd_scale = np.ones(n)
         self.last_dq = np.zeros((n, a))
         self.last_sole_pos = np.zeros((n, 2, 3))
+        self.last_contact = np.zeros((n, 2), dtype=bool)
         self.episode_sums = {k: np.zeros(n) for k in self.rw}
         self._obs = self._priv = None
         self.reset_all()
@@ -232,11 +242,13 @@ class SproutWalkEnv:
         k = len(ids)
         self.actions[ids] = 0.0
         self.last_actions[ids] = 0.0
+        self.last_last_actions[ids] = 0.0
         self.last_dq[ids] = 0.0
         self.episode_step[ids] = 0
         self.phase_time[ids] = rng.uniform(0, cfg.gait_period, k)
         self.push_timer[ids] = rng.uniform(*cfg.push_interval_s, k)
         self.last_push[ids] = 0.0
+        self.since_push[ids] = np.inf
         self._resample_commands(ids)
         if cfg.randomize:
             self.friction[ids] = rng.uniform(*cfg.friction_range, k)
@@ -270,6 +282,7 @@ class SproutWalkEnv:
 
     def step(self, actions: np.ndarray):
         cfg, m = self.cfg, self.model
+        self.last_last_actions[:] = self.last_actions
         self.last_actions[:] = self.actions
         self.actions[:] = np.clip(actions, -cfg.action_clip, cfg.action_clip)
         targets = self.default_leg_q + cfg.action_scale * self.actions
@@ -278,11 +291,13 @@ class SproutWalkEnv:
         self.push_timer -= self.dt
         push_ids = np.nonzero(self.push_timer <= 0)[0]
         self.last_push *= 0.9
+        self.since_push += self.dt
         if len(push_ids) and cfg.push_vel > 0:
             v = self.rng.uniform(-cfg.push_vel, cfg.push_vel, (len(push_ids), 2))
             for i, vi in zip(push_ids, v):
                 self.datas[i].qvel[0:2] += vi
             self.last_push[push_ids] = v
+            self.since_push[push_ids] = 0.0
             self.push_timer[push_ids] = self.rng.uniform(*cfg.push_interval_s, len(push_ids))
 
         gain0, bias1, bias2 = robot.KP, -robot.KP, -robot.KD
@@ -319,6 +334,7 @@ class SproutWalkEnv:
         self._compute_obs()
         self.last_dq[:] = self.dq
         self.last_sole_pos[:] = self.sole_pos
+        self.last_contact[:] = self.contact
         return self._obs, self._priv, rewards, done, info
 
     # ---------------------------------------------------------------------------- state / obs
@@ -430,18 +446,23 @@ class SproutWalkEnv:
             "torques": np.sum(self.tau**2, 1),
             "dof_acc": np.sum(((self.dq - self.last_dq) / self.dt) ** 2, 1),
             "action_rate": np.sum((self.actions - self.last_actions) ** 2, 1),
+            "action_smoothness": np.sum((self.actions - 2 * self.last_actions + self.last_last_actions) ** 2, 1),
             "dof_pos_limits": np.sum(np.clip(self.soft_lo - self.q, 0, None) + np.clip(self.q - self.soft_hi, 0, None), 1),
             # stepping in place is fine for a zero command, so the gait terms stay on for every robot
             "feet_contact_phase": np.sum(self.contact == stance, 1) / 2.0,
             "feet_swing_height": np.sum(((self.sole_pos[:, :, 2] - cfg.swing_height) ** 2) * (~stance), 1),
             "feet_slip": np.sum(np.sum(sole_vel[:, :, :2] ** 2, 2) * self.contact, 1),
+            "feet_impact": np.sum(np.clip(-sole_vel[:, :, 2], 0, None) ** 2 * (self.contact & ~self.last_contact), 1),
             "hip_pos": np.sum((self.q - self.default_leg_q)[:, self.hip_rollyaw_idx] ** 2, 1),
             "alive": np.ones(self.n),
             "termination": terminated.astype(np.float64),
         }
+        recovering = self.since_push < cfg.push_recovery_s
         total = np.zeros(self.n)
         for k, w in self.rw.items():
             r = terms[k] * w * self.dt
+            if k in cfg.push_recovery_terms:
+                r = np.where(recovering, 0.0, r)
             self.episode_sums[k] += r
             total += r
         return total.astype(np.float32)

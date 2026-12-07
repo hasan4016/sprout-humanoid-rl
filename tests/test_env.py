@@ -112,3 +112,18 @@ def test_config_rejects_unknown_keys():
         EnvConfig.from_dict({"not_a_key": 1})
     cfg = EnvConfig.from_dict({"rewards": {"feet_slip": -1.0}})
     assert cfg.rewards["feet_slip"] == -1.0 and "tracking_lin_vel" in cfg.rewards
+
+
+def test_push_recovery_window_switches_smoothness_penalties_off():
+    rewards = {"action_rate": -1.0, "alive": 1.0}
+    env = SproutWalkEnv(EnvConfig(num_envs=2, init_random_episode_time=False, push_recovery_s=0.5,
+                                  push_interval_s=(100.0, 100.0), rewards=rewards), seed=0)
+    env.push_timer[0] = 0.0  # robot 0 is pushed on the next step, robot 1 is not
+    rng = np.random.default_rng(0)
+    for _ in range(5):  # 0.1 s: inside the window
+        env.step(rng.uniform(-1, 1, (2, env.num_actions)))
+    assert env.episode_sums["action_rate"][0] == 0.0 and env.episode_sums["action_rate"][1] < 0.0
+    assert env.episode_sums["alive"][0] == env.episode_sums["alive"][1] > 0.0  # other terms unaffected
+    for _ in range(30):  # 0.7 s: window over
+        env.step(rng.uniform(-1, 1, (2, env.num_actions)))
+    assert env.episode_sums["action_rate"][0] < 0.0
