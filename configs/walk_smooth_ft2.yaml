@@ -1,0 +1,42 @@
+# Smoothness fine-tune, round 2 (Mac mini M4, 9 workers x 56 robots): continue walk_smooth_ft with
+# a push-recovery window. walk_smooth_ft walks smoothly but fell 2x as often under pushes, mostly 1-3 s
+# after the push: it caught the shove, then took small gentle steps and sank. Here the smoothness
+# penalties are off for 2 s after each push, so recovery steps may be quick and hard, while normal
+# walking still has to be smooth. See README "Smoother walking".
+#   python scripts/train.py --config configs/walk_smooth_ft2.yaml --resume logs/<walk_smooth_ft run>/model_4500.pt
+seed: 1
+num_workers: 9
+max_iterations: 1500   # on top of the resumed checkpoint's 4500
+save_interval: 100
+log_dir: logs
+run_name: walk_smooth_ft2
+device: cpu
+torch_threads: 1
+learn_threads: 4
+
+env:
+  num_envs: 56
+  episode_length_s: 20.0
+  cmd_vx: [-0.5, 1.0]
+  cmd_vy: [-0.4, 0.4]
+  cmd_wz: [-1.0, 1.0]
+  gait_period: 0.7
+  swing_height: 0.08
+  base_height_target: 0.62
+  push_vel: 0.5
+  push_recovery_s: 2.0       # no action_rate/action_smoothness/feet_impact/dof_acc penalty for 2 s after a push
+  rewards:
+    action_rate: -0.03          # smooth: x3 (walk_mac: -0.01)
+    action_smoothness: -0.02    # smooth: new, second difference of the actions (oscillation)
+    dof_acc: -1.0e-6            # smooth: x4 (walk_mac: -2.5e-7)
+    ang_vel_xy: -0.2            # smooth: x4 torso roll/pitch rate (walk_mac: -0.05)
+    feet_impact: -10.0          # smooth: new, downward sole speed squared at touchdown
+
+ppo:
+  num_steps_per_env: 24
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  learning_rate: 1.0e-3
+  entropy_coef: 0.005
+  actor_hidden_dims: [256, 128, 64]
+  critic_hidden_dims: [256, 128, 64]

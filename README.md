@@ -30,6 +30,7 @@ dependency.
 | Skill | Result | Training cost |
 |---|---|---|
 | Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **22 min** (Mac mini M4) |
+| Smooth walking (fine-tuned) | Motor-command vibration (power above 5 Hz) cut **7×**, from 17% to 2.5%; 100% survival on nominal physics, 94.9% with randomized physics and hard pushes | +36M steps, +24 min |
 | Imitating one human walk (30 s clip) | **100%** clip completion; 4.6° joint error, 2.8 cm body-position error | 73M steps, 57 min |
 | Imitating **9 walking styles with one policy** | **98%** clip completion over 20 s clips (7 of 9 styles at 100%, none below 88%); 4.6° joint error, 3.1 cm body-position error. 75% with randomized physics and pushes | 130M steps, **2 h 3 min** (Mac mini M4) |
 
@@ -93,6 +94,94 @@ Red ghosts mark falls and their causes. The untrained network falls within a sec
 iterations (1 minute) most robots stay up, and by 3,000 they walk steadily under pushes.*
 
 ![Training curves](media/training_curves.png)
+
+### Smoother walking: removing actuator vibration
+
+![Before and after: the same commands, original policy (left) and smooth policy (right)](media/walk_compare.gif)
+
+The first walking policy stayed up well, but its joint commands buzzed: about a third of the
+command signal's power sat above 5 Hz, while the walking rhythm itself is 1.4 Hz. In simulation
+that costs nothing. On a real robot it heats the motors, wears the gearboxes, makes noise, and
+excites dynamics the simulator doesn't model, which widens the sim-to-real gap.
+
+**What was done**
+
+1. Two reward terms were added to [env.py](sprout_rl/env.py):
+   - `action_smoothness` penalises the second difference of the commands (a_t − 2a_{t−1} + a_{t−2}), which is oscillation.
+   - `feet_impact` penalises downward foot speed at touchdown, which is stomping.
+
+   The existing `action_rate`, `dof_acc` and `ang_vel_xy` penalties were raised.
+2. Training a policy with these rewards from scratch made it smooth, but it fell twice as often
+   under pushes. An ablation that relaxed two of the raised penalties
+   ([walk_balanced.yaml](configs/walk_balanced.yaml)) fell even more. The cause was the smoothing
+   terms themselves, not the extra penalties.
+3. Final recipe: start from the robust policy and **fine-tune** it with the smoothness rewards
+   ([walk_smooth_ft.yaml](configs/walk_smooth_ft.yaml), 1,500 iterations). Then continue
+   ([walk_smooth_ft2.yaml](configs/walk_smooth_ft2.yaml), 1,500 more) with the smoothing
+   penalties switched off for 2 s after each push (`push_recovery_s`), so the robot is allowed a
+   hard catch step. That is about 24 min of extra training on the Mac mini.
+
+| Evaluation (20 s episodes, random commands) | Original | Smooth (final) |
+|---|---|---|
+| Command power above 5 Hz (jitter), nominal / randomized | 17.0% / 31.6% | **2.5% / 6.9%** |
+| Joint acceleration (RMS), randomized | 68 rad/s² | **37 rad/s²** |
+| Torso wobble (roll/pitch rate), randomized | 0.52 rad/s | **0.37 rad/s** |
+| Velocity error, nominal / randomized | 0.154 / 0.184 m/s | **0.144 / 0.179 m/s** |
+| Survival, nominal physics (256 robots) | 99.6% | **100%** |
+| Survival, randomized physics + pushes (1,024 robots) | **97.6%** | 94.9% |
+
+**How to read the graphs**
+
+![Left knee command and torso rate over 3 s of walking](media/walk_compare.png)
+
+- **What it shows:** the left knee's commanded angle and the torso's tilting speed over 3 s of
+  walking at 0.9 m/s, for one robot with the same commands.
+- **What we learn:**
+  - The original knee command (orange) has spikes and kinks on top of each step. The smooth one
+    (blue) is a clean, repeating wave.
+  - The torso jolts at each footstep are lower (about 1.3 vs 1.8 rad/s).
+- **Why this graph:** it is the most direct look at what a motor would be asked to do, and the
+  easiest way to see jitter.
+
+![Frequency spectrum of the leg commands, and foot touchdown speeds](media/walk_smooth_spectrum.png)
+
+- **What it shows:**
+  - Left: how the leg commands' power is spread over frequency (log scale).
+  - Right: what share of footsteps hit the ground faster than a given speed.
+- **What we learn:**
+  - Both policies share the same walking peaks at 1.4 and 2.8 Hz, so the gait itself is
+    unchanged.
+  - Above 5 Hz (shaded), the smooth policy carries 3–5× less power across the whole band. The
+    vibration was removed, not just shifted to another frequency.
+  - Hard landings above 0.4 m/s drop from about 20% of steps to about 6%.
+- **Why this graph:** a time plot shows a few seconds of one robot, while the spectrum summarises
+  20 s of 1,024 robots in one curve. The spectrum is also how "jitter" is defined here: the share
+  of power above 5 Hz.
+
+![Before/after metrics: lower is better in every panel](media/walk_smooth_metrics.png)
+
+- **What it shows:** eight metrics, each in its own panel and units, with nominal physics and
+  with randomized physics and pushes. Survival is shown as falls, so lower is better everywhere.
+- **What we learn:**
+  - Seven of the eight metrics improve.
+  - The one cost is falls under hard pushes: 2.4% → 5.1%. The 95% error bars don't overlap, so
+    this is a real effect, not noise.
+- **Why this graph:** one figure that puts the gains and the price side by side.
+  - The error bars matter: with 256 robots, the fall counts were 4, 8 and 10. That is too few to
+    rank the policies, and they pointed the wrong way, which is why falls are evaluated on 1,024.
+
+**The trade-off.** A per-fall diagnosis (time since the last push, push size, friction, motor
+strength) showed:
+- Nearly all falls follow a shove of 0.4–0.7 m/s.
+- Most come 1–3 s *after* it: the smooth policy catches the push, then recovers with steps that
+  are too small and sinks.
+- Friction and motor strength make no difference.
+
+Part of the original policy's "jitter" was fast balance correction. Removing it lowers the
+bandwidth of the controller, which shows up only under the hardest pushes. Both policies are
+exported:
+- [exported/walk_smooth](exported/walk_smooth) is the smooth one, for hardware-like use.
+- [exported/walk](exported/walk) is the original, the most push-robust.
 
 ## Skill 2: imitating human motion
 
@@ -180,6 +269,7 @@ that scored best on a separate evaluation seed; the tables use a different seed.
 | Every 100STYLE clip failed the foot-slide check | The check measured the ankle, which moves during normal heel-to-toe rolling. | Added a contact-point slide metric (heel, sole and toe while touching the floor). By that measure, 5 of the 9 selected clips slide less than the LAFAN1 walk that trained to 100% completion, and none slides more than 1.4× as much. |
 | The legs passed through each other, most visibly when pushed | No self-collision in the robot model, and references that put the feet closer together than Sprout's legs allow (see above). | Leg-to-leg collision in simulation, a wider stance and a clearance limit in retargeting, an overlap check in the quality gate and the evaluation. |
 | Per-style results jumped between checkpoints (one style 100% → 38% after more training) | With nominal physics, the 32 robots on a clip differ only by a tiny start offset, so they pass or fail one hard moment together: each style is close to a single trial. | Score saved checkpoints on one evaluation seed, pick the best, and report on a different seed. |
+| The smooth walking policy fell twice as often under pushes; the first guess (stronger torso-tilt and joint-acceleration penalties) was wrong | An ablation without those two penalties fell even more. A 256-robot test had pointed the other way: 4–10 falls per policy is too few to rank. A per-fall diagnosis on 1,024 robots showed the falls come 1–3 s after a hard push, during recovery. | Fine-tune the robust policy instead of training from scratch, and relax the smoothing penalties for 2 s after a push. Vibration down 7×; the remaining push cost is documented (see Smoother walking). |
 | Learning slowed to a crawl after about 500 iterations | The KL-adaptive learning rate sank to about 5e-5 and stayed there. | Configurable `min_lr` floor (1e-4). |
 | The 1.5 GB dataset downloaded at 25 KB/s | Slow server, and only about 1% of the archive was needed. | [fetch_100style.py](retarget/fetch_100style.py) reads the zip's table of contents over HTTP range requests and downloads only the selected clips. |
 
@@ -216,6 +306,16 @@ python scripts/watch.py --run logs/<run>                     # live view of trai
 python scripts/export.py --checkpoint ... --out exported/    # ONNX + TorchScript + metadata
 ```
 
+**Smoother walking** (fine-tune, then compare)
+
+```bash
+python scripts/train.py --config configs/walk_smooth_ft.yaml --resume logs/<walk run>/model_3000.pt
+python scripts/train.py --config configs/walk_smooth_ft2.yaml --resume logs/<smooth_ft run>/model_4500.pt
+python scripts/play.py --checkpoint ... --eval --episodes 1024 --seed 7 --json logs/eval/final/smooth_rand.json
+python scripts/plot_smooth.py --runs logs/eval/final/before logs/eval/final/smooth --labels before "smooth (final)"
+MUJOCO_GL=egl python scripts/compare_walk.py --a <original>.pt --b <smooth>.pt --plot media/walk_compare.png --gif media/walk_compare.gif
+```
+
 **Motion imitation** (retargeting runs in a separate environment; see [retarget/README.md](retarget/README.md))
 
 ```bash
@@ -236,14 +336,17 @@ MUJOCO_GL=egl python scripts/record_styles.py --checkpoint ... --gif media/track
 sprout_rl/      environments (walk, track), motion library, PPO, vectorized rollouts
 scripts/        train, play/eval, live viewers, video tools, export
 retarget/       mocap download, retargeting (LAFAN1, 100STYLE), data-quality checks
-configs/        walk.yaml, walk_mac.yaml, track_walk.yaml, track_styles.yaml
+configs/        walk.yaml, walk_mac.yaml, walk_smooth*.yaml, walk_balanced.yaml, track_walk.yaml, track_styles.yaml
 assets/sprout/  Sprout MJCF and meshes (CC BY 4.0, from fauna-lab)
-exported/       exported walking policy (ONNX, TorchScript, observation/joint metadata)
+exported/       walking policies, original and smooth (ONNX, TorchScript, observation/joint metadata)
 tests/          unit tests (physics setup, GAE, normalization, PPO, export parity, tracking env)
 ```
 
 ## Limitations and next steps
 
+- **Smoothness costs some push robustness.** The smooth walking policy falls in 5.1% of episodes
+  under hard pushes, against 2.4% for the original. Candidates are a push-strength curriculum
+  during fine-tuning, or an explicit action low-pass filter in the loop instead of penalties.
 - **Flat ground only.** Rough terrain and stairs need height-field terrain and a curriculum.
 - **Sim-to-real gaps.** There's no actuator latency or motor torque-speed curve yet, and no
   validation on hardware. The next step is a sim-to-sim check in fauna-lab's Isaac Lab environment.
