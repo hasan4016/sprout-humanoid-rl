@@ -82,9 +82,11 @@ def armatures() -> np.ndarray:
     return np.array([arm[n] for n in JOINT_NAMES])
 
 
-# Leg-to-leg self-collision. robot.xml gives every robot geom contype=0, so the robot only
-# collides with the floor and a leg can pass through the other one. Policies learn to use that
-# (cross-steps after a push) and human references ask for it (feet placed nearly on one line).
+# Leg-to-leg self-collision. fauna-lab's robot.xml gives every robot geom contype=0, so in MuJoCo
+# the robot only collides with the floor and a leg can pass through the other one. (fauna-lab's
+# Isaac Lab training enables self-collision on the USD model; only the MJCF lacks it.) Policies
+# learn to use that (cross-steps after a push) and human references ask for it (feet placed nearly
+# on one line).
 # The left thigh, shin and foot get bit 2, the right ones bit 4, and each also accepts the other
 # side's bit: left collides with right, but not with itself (no jamming of adjacent parts), and
 # arms/torso stay collision-free so the simulation stays fast. Bit 1 keeps floor contact.

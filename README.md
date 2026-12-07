@@ -57,7 +57,7 @@ flowchart LR
 
 | Component | What it does |
 |---|---|
-| [sprout_rl/env.py](sprout_rl/env.py) | Batched walking task. Many robots share one `MjModel`; physics at 200 Hz, policy at 50 Hz. PD position actuators match fauna-lab's motor gains and torque limits. The left and right legs collide with each other (the original model has no self-collision). |
+| [sprout_rl/env.py](sprout_rl/env.py) | Batched walking task. Many robots share one `MjModel`; physics at 200 Hz, policy at 50 Hz. PD position actuators match fauna-lab's motor gains and torque limits. The left and right legs collide with each other: fauna-lab's MJCF has no robot self-collision (its Isaac Lab training enables it), so it is added here. |
 | [sprout_rl/track_env.py](sprout_rl/track_env.py) | Motion-imitation task: BeyondMimic-style rewards on 15 body poses, residual actions on top of the reference, adaptive start sampling. |
 | [sprout_rl/ppo.py](sprout_rl/ppo.py) | PPO: GAE, clipped surrogate and value losses, KL-adaptive learning rate with a configurable floor, running observation normalization, asymmetric actor-critic. |
 | [sprout_rl/vec_env.py](sprout_rl/vec_env.py) | Multi-process rollouts, one worker per CPU core (about 16k env-steps/s on a Mac mini M4). |
@@ -233,8 +233,11 @@ nominal physics. The legs touch each other 0.0% (nominal) and 0.2% (randomized) 
 Pushing an earlier version in the live viewer showed a problem the numbers didn't: to catch
 itself, the robot stepped one leg straight *through* the other. Two causes stacked up:
 
-1. **The physics allowed it.** The Sprout model gives every robot geometry `contype="0"`, so the
-   robot only collides with the floor, never with itself.
+1. **The physics allowed it.** fauna-lab's MuJoCo model (MJCF) gives every robot geometry
+   `contype="0"`, so in MuJoCo the robot only collides with the floor, never with itself.
+   fauna-lab's own training runs in Isaac Lab, which turns self-collision on
+   (`enabled_self_collisions=True`) and penalises foot contact with the other leg, so this gap
+   only affects using the MJCF directly, as this project does.
 2. **The data asked for it.** People walk with their feet nearly on one line, and Sprout's shins
    and shoes are much wider than a person's. After retargeting, the two legs intersected in
    16–100% of reference frames, up to 7 cm deep, and the policy was rewarded for copying that.
@@ -267,7 +270,7 @@ that scored best on a separate evaluation seed; the tables use a different seed.
 | Zombie (arms raised forward) failed from its first frame every time: 0% completion | The arm reference jumped at 44 rad/s between frames 0 and 1. GMR caps the IK iterations per frame, enough when warm-started from the previous frame but not from the zero pose, so frame 0 was left half-solved and frame 1 snapped to the real solution. Training starts at random frames, which hid the bug; evaluation starts at frame 0. | Converge the IK on frame 0 before recording (the rest of every clip is unchanged). The quality gate missed it because it checked the 99th-percentile joint speed, and a one-frame jump hides in a percentile; it now also checks the single worst frame (the broken clip asked for 2.8× the motor limit). |
 | Ankle joints up to 1.5× faster than the motors allow | The ankle angle follows the toe orientation, which carries mocap jitter. | Low-pass filter only the ankle angles (σ = 33 ms). Smoothing all joints was tried and rejected: it breaks the root/leg cancellation that keeps planted feet still, and foot sliding rose 20–45%. |
 | Every 100STYLE clip failed the foot-slide check | The check measured the ankle, which moves during normal heel-to-toe rolling. | Added a contact-point slide metric (heel, sole and toe while touching the floor). By that measure, 5 of the 9 selected clips slide less than the LAFAN1 walk that trained to 100% completion, and none slides more than 1.4× as much. |
-| The legs passed through each other, most visibly when pushed | No self-collision in the robot model, and references that put the feet closer together than Sprout's legs allow (see above). | Leg-to-leg collision in simulation, a wider stance and a clearance limit in retargeting, an overlap check in the quality gate and the evaluation. |
+| The legs passed through each other, most visibly when pushed | No self-collision in the MJCF (fauna-lab's Isaac Lab setup enables it, the MuJoCo file does not), and references that put the feet closer together than Sprout's legs allow (see above). | Leg-to-leg collision in simulation, a wider stance and a clearance limit in retargeting, an overlap check in the quality gate and the evaluation. |
 | Per-style results jumped between checkpoints (one style 100% → 38% after more training) | With nominal physics, the 32 robots on a clip differ only by a tiny start offset, so they pass or fail one hard moment together: each style is close to a single trial. | Score saved checkpoints on one evaluation seed, pick the best, and report on a different seed. |
 | The smooth walking policy fell twice as often under pushes; the first guess (stronger torso-tilt and joint-acceleration penalties) was wrong | An ablation without those two penalties fell even more. A 256-robot test had pointed the other way: 4–10 falls per policy is too few to rank. A per-fall diagnosis on 1,024 robots showed the falls come 1–3 s after a hard push, during recovery. | Fine-tune the robust policy instead of training from scratch, and relax the smoothing penalties for 2 s after a push. Vibration down 7×; the remaining push cost is documented (see Smoother walking). |
 | Learning slowed to a crawl after about 500 iterations | The KL-adaptive learning rate sank to about 5e-5 and stayed there. | Configurable `min_lr` floor (1e-4). |
