@@ -28,6 +28,7 @@ import numpy as np  # noqa: E402
 COLORS = ("#f47230", "#257de0", "#00b894")
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 CONDITIONS = (("nom", "nominal\nphysics"), ("rand", "randomized\n+ pushes"))
+NOTE = ""  # set by --note, shown before the panel subtitle
 # (key, title, unit, scale, format)
 METRICS = (
     ("jitter", "Command jitter", "% of power above 5 Hz", 100, "{:.1f}"),
@@ -95,9 +96,9 @@ def plot_metrics(runs, labels, out):
     handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in COLORS[:len(runs)]]
     fig.legend(handles, labels, loc="upper left", ncol=len(runs), frameon=False, bbox_to_anchor=(0.01, 0.995))
     n = {c: runs[0][c]["episodes"] for c, _ in CONDITIONS}
-    fig.text(0.99, 0.975, f"lower is better in every panel · {n['nom']} robots (nominal) and {n['rand']} "
+    fig.text(0.99, 0.01, f"{NOTE}lower is better in every panel · {n['nom']} robots (nominal) and {n['rand']} "
              f"(randomized) × 20 s · falls: 95% interval", ha="right", fontsize=8.5, color=TEXT2)
-    fig.tight_layout(rect=(0, 0, 1, 0.95), h_pad=2.2)
+    fig.tight_layout(rect=(0, 0.03, 1, 0.95), h_pad=2.2)
     save(fig, out)
 
 
@@ -152,13 +153,17 @@ def main():
     ap.add_argument("--labels", nargs="+", default=["before", "with smoothness rewards"])
     ap.add_argument("--metrics", default="media/walk_smooth_metrics.png")
     ap.add_argument("--spectrum", default="media/walk_smooth_spectrum.png")
+    ap.add_argument("--note", default="", help="text before the subtitle, e.g. the motor model")
     args = ap.parse_args()
+    global NOTE
+    NOTE = f"{args.note} · " if args.note else ""
     style()
     if not 2 <= len(args.runs) <= len(COLORS) or len(args.labels) != len(args.runs):
         ap.error(f"give 2-{len(COLORS)} --runs and one label per run")
     runs = [load(r) for r in args.runs]
     plot_metrics(runs, args.labels, args.metrics)
-    plot_spectrum(runs, args.labels, args.spectrum)
+    if args.spectrum != "none":
+        plot_spectrum(runs, args.labels, args.spectrum)
 
 
 if __name__ == "__main__":

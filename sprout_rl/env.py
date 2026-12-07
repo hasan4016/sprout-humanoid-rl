@@ -51,6 +51,11 @@ class EnvConfig:
     sim_dt: float = 0.005
     leg_collision: bool = True  # left and right legs collide with each other (see robot.enable_leg_collision)
     decimation: int = 4
+    # Motor model. "ideal": PD torque clipped at the rated limit. "dc": fauna-lab's DelayedDCMotor
+    # torque-speed curve (robot.dc_torque_limits). motor_delay_steps: the joint targets reach the
+    # motors this many physics steps late, drawn per robot at every reset (fauna-lab: 1-2, 5-10 ms).
+    motor_model: str = "ideal"
+    motor_delay_steps: tuple[int, int] = (0, 0)
     episode_length_s: float = 20.0
     action_scale: float = 0.25
     action_clip: float = 5.0
@@ -191,6 +196,13 @@ class SproutWalkEnv:
         self.geom_body = m.geom_bodyid.copy()
         self.nominal_friction = m.geom_friction[self.floor_geom].copy()
         self.nominal_torso_mass = float(m.body_mass[self.torso_body])
+        assert cfg.motor_model in ("ideal", "dc"), f"unknown motor_model {cfg.motor_model!r}"
+        lo, hi = cfg.motor_delay_steps
+        assert 0 <= lo <= hi <= cfg.decimation, "motor_delay_steps must lie within one control step"
+        self.act_dof = m.jnt_dofadr[m.actuator_trnid[:, 0]]
+        self.nominal_forcerange = m.actuator_forcerange.copy()
+        self.motor_sat, self.motor_vel_lim = robot.saturation_efforts(), robot.velocity_limits()
+        self.motor_effort_lim = robot.effort_limits()
         self.rw = {k: v for k, v in cfg.rewards.items() if v != 0.0}
 
         n, a = self.n, NUM_ACTIONS
@@ -208,6 +220,8 @@ class SproutWalkEnv:
         self.added_mass = np.zeros(n)
         self.kp_scale = np.ones(n)
         self.kd_scale = np.ones(n)
+        self.motor_delay = np.zeros(n, dtype=np.int64)
+        self.prev_targets = np.tile(self.default_leg_q, (n, 1))  # what the motors are still executing
         self.last_dq = np.zeros((n, a))
         self.last_sole_pos = np.zeros((n, 2, 3))
         self.last_contact = np.zeros((n, 2), dtype=bool)
@@ -255,6 +269,10 @@ class SproutWalkEnv:
             self.added_mass[ids] = rng.uniform(*cfg.added_mass_range, k)
             self.kp_scale[ids] = rng.uniform(*cfg.kp_scale_range, k)
             self.kd_scale[ids] = rng.uniform(*cfg.kd_scale_range, k)
+        lo, hi = cfg.motor_delay_steps
+        # draw only for a real range, so configs without a delay keep their random sequence (and results)
+        self.motor_delay[ids] = rng.integers(lo, hi + 1, k) if hi > lo else lo
+        self.prev_targets[ids] = self.default_leg_q
         for i in ids:
             d = self.datas[i]
             self.last_sole_pos[i] = d.xpos[self.sole_bodies]
@@ -307,8 +325,20 @@ class SproutWalkEnv:
             m.actuator_gainprm[:, 0] = gain0 * self.kp_scale[i]
             m.actuator_biasprm[:, 1] = bias1 * self.kp_scale[i]
             m.actuator_biasprm[:, 2] = bias2 * self.kd_scale[i]
-            d.ctrl[self.leg_idx] = targets[i]
-            mujoco.mj_step(m, d, nstep=cfg.decimation)
+            if cfg.motor_model == "ideal" and cfg.motor_delay_steps[1] == 0:
+                d.ctrl[self.leg_idx] = targets[i]
+                mujoco.mj_step(m, d, nstep=cfg.decimation)
+                continue
+            for sub in range(cfg.decimation):
+                # the first motor_delay substeps still execute the previous target
+                d.ctrl[self.leg_idx] = self.prev_targets[i] if sub < self.motor_delay[i] else targets[i]
+                if cfg.motor_model == "dc":
+                    lo, hi = robot.dc_torque_limits(d.qvel[self.act_dof], self.motor_sat, self.motor_vel_lim,
+                                                    self.motor_effort_lim)
+                    m.actuator_forcerange[:, 0], m.actuator_forcerange[:, 1] = lo, hi
+                mujoco.mj_step(m, d)
+        m.actuator_forcerange[:] = self.nominal_forcerange
+        self.prev_targets[:] = targets
 
         self.episode_step += 1
         self.phase_time += self.dt

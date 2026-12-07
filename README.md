@@ -31,6 +31,7 @@ dependency.
 |---|---|---|
 | Velocity walking | **98.4%** of robots survive 20 s episodes with randomized physics and pushes; velocity error 0.18 m/s | 36M steps, **22 min** (Mac mini M4) |
 | Smooth walking (fine-tuned) | Motor-command vibration (power above 5 Hz) cut **7×**, from 17% to 2.5%; 100% survival on nominal physics, 94.9% with randomized physics and hard pushes | +36M steps, +24 min |
+| Realistic motors (fauna-lab DC motor model, 5–10 ms delay) | Smooth policy fine-tuned with the motor model: **96.0%** survival with randomized physics and pushes, 99.6% nominal; jitter 2.6% | +18M steps, +13 min |
 | Imitating one human walk (30 s clip) | **100%** clip completion; 4.6° joint error, 2.8 cm body-position error | 73M steps, 57 min |
 | Imitating **9 walking styles with one policy** | **98%** clip completion over 20 s clips (7 of 9 styles at 100%, none below 88%); 4.6° joint error, 3.1 cm body-position error. 75% with randomized physics and pushes | 130M steps, **2 h 3 min** (Mac mini M4) |
 
@@ -181,7 +182,51 @@ Part of the original policy's "jitter" was fast balance correction. Removing it 
 bandwidth of the controller, which shows up only under the hardest pushes. Both policies are
 exported:
 - [exported/walk_smooth](exported/walk_smooth) is the smooth one, for hardware-like use.
-- [exported/walk](exported/walk) is the original, the most push-robust.
+- [exported/walk](exported/walk) is the original, the most push-robust with ideal motors (see below).
+
+### Realistic motors: the first sim-to-real step
+
+Until now every motor was ideal: a new joint target took effect instantly, and the full rated
+torque was available at any speed. Real motors have neither property. This step adds fauna-lab's
+own motor model (`DelayedDCMotor` in fauna-lab's Isaac Lab training config), with their values for
+every motor group:
+
+- **Torque-speed curve.** A DC motor's available torque falls with speed: from the stall torque at
+  rest to zero at the no-load speed, capped at the rated torque
+  ([robot.dc_torque_limits](sprout_rl/robot.py)). For the leg motors, the cap starts falling at
+  11.8 rad/s and reaches zero at 15.4 rad/s.
+- **Motor delay.** Joint targets reach the motors 1–2 physics steps (5–10 ms) late, drawn again
+  for each robot at every reset. In the environment, the first 1–2 substeps after a new command
+  still execute the previous target.
+
+Both are options in [env.py](sprout_rl/env.py) (`motor_model: dc`, `motor_delay_steps: [1, 2]`);
+they are off by default, so earlier configs and results are unchanged. `play.py --dc-motors` runs
+any policy under the realistic model, which makes it possible to measure the gap before retraining.
+
+![All metrics under realistic motors](media/walk_dc_metrics.png)
+
+| Survival under realistic motors | Original | Smooth (trained with ideal motors) | Smooth + realistic-motor training |
+|---|---|---|---|
+| Randomized physics + pushes (1,024 robots) | 95.1% (was 97.6% with ideal motors) | 94.8% (was 94.9%) | **96.0%** |
+| Nominal physics (256 robots) | 98.4% (was 99.6%) | 100% | 99.6% |
+
+- **What it shows:** every metric of the walking evaluation, with all three policies run under
+  realistic motors.
+- **What we learn:**
+  - The original policy loses the most: with a 5–10 ms delay its fast corrections arrive late and
+    push at the wrong moment, so falls about double.
+  - The smooth policy does not notice the delay: slow, regular commands are still right when they
+    arrive a few milliseconds late.
+  - Under realistic motors the robustness gap between the two disappears (95.1% vs 94.8%), so the
+    original policy's advantage came from instant corrections real motors cannot deliver.
+  - Fine-tuning with the motor model ([walk_smooth_dc.yaml](configs/walk_smooth_dc.yaml), 1,500
+    iterations, about 13 min) gives the best or near-best value on every metric. Its survival lead
+    (41 vs 53 falls out of 1,024) is not yet statistically significant.
+- **Why this graph:** it is the reality-gap measurement: what each policy would lose if it were
+  deployed as it is, and whether training under the realistic model recovers it.
+
+The recommended policy for hardware-like use is
+[exported/walk_smooth_dc](exported/walk_smooth_dc), trained and evaluated with the motor model.
 
 ## Skill 2: imitating human motion
 
@@ -317,6 +362,8 @@ python scripts/train.py --config configs/walk_smooth_ft2.yaml --resume logs/<smo
 python scripts/play.py --checkpoint ... --eval --episodes 1024 --seed 7 --json logs/eval/final/smooth_rand.json
 python scripts/plot_smooth.py --runs logs/eval/final/before logs/eval/final/smooth --labels before "smooth (final)"
 MUJOCO_GL=egl python scripts/compare_walk.py --a <original>.pt --b <smooth>.pt --plot media/walk_compare.png --gif media/walk_compare.gif
+python scripts/play.py --checkpoint ... --dc-motors --eval --episodes 1024 --seed 7    # any policy, realistic motors
+python scripts/train.py --config configs/walk_smooth_dc.yaml --resume logs/<smooth_ft2 run>/model_6000.pt
 ```
 
 **Motion imitation** (retargeting runs in a separate environment; see [retarget/README.md](retarget/README.md))
@@ -339,20 +386,22 @@ MUJOCO_GL=egl python scripts/record_styles.py --checkpoint ... --gif media/track
 sprout_rl/      environments (walk, track), motion library, PPO, vectorized rollouts
 scripts/        train, play/eval, live viewers, video tools, export
 retarget/       mocap download, retargeting (LAFAN1, 100STYLE), data-quality checks
-configs/        walk.yaml, walk_mac.yaml, walk_smooth*.yaml, walk_balanced.yaml, track_walk.yaml, track_styles.yaml
+configs/        walk.yaml, walk_mac.yaml, walk_smooth*.yaml (incl. walk_smooth_dc), walk_balanced.yaml, track_walk.yaml, track_styles.yaml
 assets/sprout/  Sprout MJCF and meshes (CC BY 4.0, from fauna-lab)
-exported/       walking policies, original and smooth (ONNX, TorchScript, observation/joint metadata)
+exported/       walking policies: original, smooth, smooth + realistic motors (ONNX, TorchScript, metadata)
 tests/          unit tests (physics setup, GAE, normalization, PPO, export parity, tracking env)
 ```
 
 ## Limitations and next steps
 
-- **Smoothness costs some push robustness.** The smooth walking policy falls in 5.1% of episodes
-  under hard pushes, against 2.4% for the original. Candidates are a push-strength curriculum
-  during fine-tuning, or an explicit action low-pass filter in the loop instead of penalties.
+- **Push robustness.** About 4% of robots still fall under the hardest pushes with realistic
+  motors. With ideal motors the smooth policy fell more often than the original (5.1% vs 2.4%),
+  but with realistic motors the two are level. Candidates are a push-strength curriculum.
 - **Flat ground only.** Rough terrain and stairs need height-field terrain and a curriculum.
-- **Sim-to-real gaps.** There's no actuator latency or motor torque-speed curve yet, and no
-  validation on hardware. The next step is a sim-to-sim check in fauna-lab's Isaac Lab environment.
+- **Sim-to-real gaps.** Motor delay and the torque-speed curve are now modelled (fauna-lab's
+  values), but sensor latency, joint friction and backlash are not, and nothing has been validated
+  on hardware. The next step is a sim-to-sim check: run fauna-lab's own walking policy in this
+  MuJoCo setup.
 - **Push recovery while imitating** is the weakest point: most failures under pushes start with a
   hand drifting off its reference.
 - **Self-collision covers the legs only.** Arms can still pass through the torso; none of the 9

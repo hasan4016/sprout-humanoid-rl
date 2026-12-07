@@ -44,6 +44,14 @@ def make_env(cfg: dict, num_envs: int, randomize: bool, seed: int = 0):
     return _make_env(cfg, num_envs, randomize, seed)
 
 
+def with_dc_motors(cfg: dict) -> dict:
+    """The same config with fauna-lab's motor model: DC torque-speed curve and a 1-2 physics-step
+    (5-10 ms) delay. Lets a policy trained with ideal motors be tested under realistic ones."""
+    cfg = dict(cfg)
+    cfg["env"] = {**(cfg.get("env") or {}), "motor_model": "dc", "motor_delay_steps": [1, 2]}
+    return cfg
+
+
 def exit_after_viewer():
     """Leave right after the viewer window closes. Normal interpreter shutdown can segfault in
     MuJoCo's GLFW viewer on Wayland desktops, after all work is done; skipping the teardown avoids it."""
@@ -186,6 +194,9 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True) -> dict:
         alive &= ~(done & ~info["time_outs"])
     lin, yaw = np.concatenate(lin_err), np.concatenate(yaw_err)
     cond = f"randomized physics, pushes up to {env.cfg.push_vel} m/s" if randomize else "nominal physics"
+    if env.cfg.motor_model != "ideal" or env.cfg.motor_delay_steps[1]:
+        lo, hi = env.cfg.motor_delay_steps
+        cond += f", {env.cfg.motor_model} motors, {lo}-{hi} step delay"
     print(f"episodes: {episodes} x {env.cfg.episode_length_s:.0f}s, {cond}")
     print(f"survival rate:            {alive.mean() * 100:.1f}%")
     print(f"lin. velocity error (xy): {lin.mean():.3f} m/s (median {np.median(lin):.3f})")
@@ -204,7 +215,8 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True) -> dict:
     print(f"  torso bounce:           {np.concatenate(bounce).mean():.3f} m/s (vertical speed)")
     print(f"  foot touchdown speed:   {td.mean():.2f} m/s (p95 {np.percentile(td, 95):.2f})")
     spectrum = power.mean(axis=(1, 2))  # averaged over robots and joints
-    return {"randomized": randomize, "episodes": episodes, "seed": seed,
+    return {"randomized": randomize, "episodes": episodes, "seed": seed, "motor_model": env.cfg.motor_model,
+            "motor_delay_steps": list(env.cfg.motor_delay_steps),
             "survival": float(alive.mean()), "lin_vel_err": float(lin.mean()), "yaw_rate_err": float(yaw.mean()),
             "legs_touching": touch / max(measured, 1), "jitter": float(jitter),
             "joint_acc": float(np.concatenate(acc).mean()), "torso_wobble": float(np.concatenate(wobble).mean()),
@@ -223,8 +235,13 @@ def main():
     ap.add_argument("--episodes", type=int, default=64)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--json", help="with --eval: also save the results here (for scripts/plot_smooth.py)")
+    ap.add_argument("--dc-motors", action="store_true",
+                    help="run with fauna-lab's DC motor model and 5-10 ms motor delay, whatever the policy was "
+                         "trained with")
     args = ap.parse_args()
     ac, cfg = load_policy(args.checkpoint)
+    if args.dc_motors:
+        cfg = with_dc_motors(cfg)
     if args.video:
         run_video(ac, cfg, args.video)
     if args.eval:

@@ -127,3 +127,28 @@ def test_push_recovery_window_switches_smoothness_penalties_off():
     for _ in range(30):  # 0.7 s: window over
         env.step(rng.uniform(-1, 1, (2, env.num_actions)))
     assert env.episode_sums["action_rate"][0] < 0.0
+
+
+def test_dc_torque_limits_follow_fauna_lab_curve():
+    sat, vel, lim = robot.saturation_efforts(), robot.velocity_limits(), robot.effort_limits()
+    k = robot.JOINT_NAMES.index("left_knee_joint")  # XL motor: 30 N·m rated, 128.2 stall, 15.4 rad/s
+    lo, hi = robot.dc_torque_limits(np.zeros(len(sat)), sat, vel, lim)
+    assert (lo[k], hi[k]) == (-30.0, 30.0)  # at rest the rated limit applies
+    lo, hi = robot.dc_torque_limits(np.full(len(sat), 13.0), sat, vel, lim)
+    assert hi[k] == pytest.approx(128.2 * (1 - 13.0 / 15.4)) and lo[k] == -30.0  # less drive, full braking
+    lo, hi = robot.dc_torque_limits(np.full(len(sat), 16.0), sat, vel, lim)
+    assert hi[k] == 0.0  # past the speed limit the motor can only brake
+
+
+def test_motor_delay_executes_the_previous_target():
+    """With a delay of a whole control step the new target never reaches the motors in that step, so
+    the robot moves exactly as if it had been sent the previous (default) target."""
+    def make(delay):
+        cfg = EnvConfig(num_envs=1, init_random_episode_time=False, randomize=False, push_vel=0.0,
+                        motor_delay_steps=(delay, delay))
+        return SproutWalkEnv(cfg, seed=0)
+    delayed, instant = make(4), make(0)
+    delayed.step(np.full((1, delayed.num_actions), 2.0))
+    instant.step(np.zeros((1, instant.num_actions)))
+    assert np.allclose(delayed.datas[0].qpos, instant.datas[0].qpos)
+    assert np.allclose(delayed.prev_targets, instant.default_leg_q + 0.25 * 2.0)  # applied next step

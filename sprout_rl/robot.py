@@ -59,6 +59,10 @@ MOTOR_GROUPS: dict[str, tuple[tuple[str, ...], float, float]] = {
 
 # Motor no-load speed limits (rad/s) per motor size, from the fauna-lab walk config.
 VELOCITY_LIMITS_BY_GROUP = {"xl": 15.4, "l": 19.04, "m": 15.72, "s": 37.48, "xs": 17.5}
+# Stall ("saturation") torque (N·m) of the DC-motor torque-speed line, from fauna-lab's DelayedDCMotor
+# config. The torque a motor can give falls linearly from this at zero speed to 0 at the speed limit,
+# and the rated limit in MOTOR_GROUPS caps it: see dc_torque_limits().
+SATURATION_EFFORT_BY_GROUP = {"xl": 128.2, "l": 105.12, "m": 114.72, "s": 28.5, "xs": 4.5}
 
 FEET = ("left_foot_link", "right_foot_link")
 SOLES = ("left_sole_link", "right_sole_link")
@@ -80,6 +84,31 @@ def effort_limits() -> np.ndarray:
 def armatures() -> np.ndarray:
     arm = {j: a for joints, _, a in MOTOR_GROUPS.values() for j in joints}
     return np.array([arm[n] for n in JOINT_NAMES])
+
+
+def _per_joint(by_group: dict[str, float]) -> np.ndarray:
+    val = {j: by_group[g] for g, (joints, _, _) in MOTOR_GROUPS.items() for j in joints}
+    return np.array([val[n] for n in JOINT_NAMES])
+
+
+def velocity_limits() -> np.ndarray:
+    return _per_joint(VELOCITY_LIMITS_BY_GROUP)
+
+
+def saturation_efforts() -> np.ndarray:
+    return _per_joint(SATURATION_EFFORT_BY_GROUP)
+
+
+def dc_torque_limits(qd: np.ndarray, sat: np.ndarray, vel_lim: np.ndarray, effort_lim: np.ndarray):
+    """(min, max) torque a DC motor can give at joint speed qd, as in fauna-lab's DelayedDCMotor.
+
+    Driving with the motion, the available torque falls linearly from the stall torque `sat` at rest to
+    0 at the speed limit; braking against the motion it rises above `sat` the same way. Both are capped
+    at the rated limit `effort_lim`, so the curve only bites at high joint speed (for the leg motors,
+    above 11.8 rad/s)."""
+    hi = np.clip(sat * (1.0 - qd / vel_lim), 0.0, effort_lim)
+    lo = np.clip(sat * (-1.0 - qd / vel_lim), -effort_lim, 0.0)
+    return lo, hi
 
 
 # Leg-to-leg self-collision. fauna-lab's robot.xml gives every robot geom contype=0, so in MuJoCo
