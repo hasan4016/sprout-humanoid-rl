@@ -149,21 +149,35 @@ def run_viewer(ac, cfg):
             time.sleep(max(0.0, env.dt - (time.time() - t0)))
 
 
-def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
-    """Robots follow random commands for a full episode, with randomized physics and pushes by default."""
+def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True) -> dict:
+    """Robots follow random commands for a full episode, with randomized physics and pushes by default.
+    Prints the results and returns them (plus the action spectrum and touchdown speeds, for plots)."""
     env = make_env(cfg, episodes, randomize=randomize, seed=seed)  # randomize=False also disables pushes and noise
     steps = env.cfg.max_episode_steps
     alive = np.ones(episodes, dtype=bool)
     lin_err, yaw_err = [], []
     touch, measured = 0, 0  # robot-steps with the legs in contact / robot-steps measured
+    # smoothness: joint accelerations, torso wobble/bounce, foot touchdown speeds, action history
+    dt = env.dt
+    acc, wobble, bounce, touchdown = [], [], [], []
+    act_hist = np.zeros((steps, episodes, env.actions.shape[1]))
+    prev_dq, prev_contact, prev_sole_z = env.dq.copy(), env.contact.copy(), env.sole_pos[:, :, 2].copy()
     left, right = set(robot.leg_geoms(env.model, "left")), set(robot.leg_geoms(env.model, "right"))
     obs, _ = env.get_obs()
-    for _ in range(steps):
+    for k in range(steps):
         with torch.no_grad():
             act = ac.act_inference(torch.as_tensor(obs)).numpy()
         cmd = env.commands.copy()
         obs, _, _, done, info = env.step(act)
         survived = alive & ~done
+        act_hist[k] = env.actions * env.cfg.action_scale  # joint-target offsets (rad)
+        if k:
+            acc.append(np.sqrt(np.mean(((env.dq - prev_dq) / dt)[survived] ** 2, 1)))
+            landed = env.contact & ~prev_contact & survived[:, None]
+            touchdown.append(-((env.sole_pos[:, :, 2] - prev_sole_z) / dt)[landed])
+        wobble.append(np.linalg.norm(env.base_ang_vel[survived, :2], axis=1))
+        bounce.append(np.abs(env.base_lin_vel[survived, 2]))
+        prev_dq, prev_contact, prev_sole_z = env.dq.copy(), env.contact.copy(), env.sole_pos[:, :, 2].copy()
         lin_err.append(np.linalg.norm(cmd[survived, :2] - env.base_lin_vel[survived, :2], axis=1))
         yaw_err.append(np.abs(cmd[survived, 2] - env.base_ang_vel[survived, 2]))
         for i in np.flatnonzero(survived):
@@ -177,6 +191,26 @@ def run_eval(ac, cfg, episodes: int, seed: int, randomize: bool = True):
     print(f"lin. velocity error (xy): {lin.mean():.3f} m/s (median {np.median(lin):.3f})")
     print(f"yaw rate error:           {yaw.mean():.3f} rad/s (median {np.median(yaw):.3f})")
     print(f"legs touching:            {100 * touch / max(measured, 1):.1f}% of the time")
+    # share of the joint-target signal's power above 5 Hz (the gait itself is ~1.4 Hz): jitter
+    a = act_hist[:, alive] - act_hist[:, alive].mean(0)
+    power = np.abs(np.fft.rfft(a, axis=0)) ** 2
+    freq = np.fft.rfftfreq(len(a), dt)
+    jitter = power[freq > 5.0].sum() / max(power[freq > 0].sum(), 1e-12)
+    td = np.concatenate(touchdown)
+    print("smoothness (lower is smoother):")
+    print(f"  action jitter (>5 Hz):  {100 * jitter:.1f}% of joint-target power")
+    print(f"  joint acceleration:     {np.concatenate(acc).mean():.0f} rad/s^2 (RMS over leg joints)")
+    print(f"  torso wobble:           {np.concatenate(wobble).mean():.2f} rad/s (roll/pitch rate)")
+    print(f"  torso bounce:           {np.concatenate(bounce).mean():.3f} m/s (vertical speed)")
+    print(f"  foot touchdown speed:   {td.mean():.2f} m/s (p95 {np.percentile(td, 95):.2f})")
+    spectrum = power.mean(axis=(1, 2))  # averaged over robots and joints
+    return {"randomized": randomize, "episodes": episodes, "seed": seed,
+            "survival": float(alive.mean()), "lin_vel_err": float(lin.mean()), "yaw_rate_err": float(yaw.mean()),
+            "legs_touching": touch / max(measured, 1), "jitter": float(jitter),
+            "joint_acc": float(np.concatenate(acc).mean()), "torso_wobble": float(np.concatenate(wobble).mean()),
+            "torso_bounce": float(np.concatenate(bounce).mean()), "touchdown_mean": float(td.mean()),
+            "touchdown_p95": float(np.percentile(td, 95)),
+            "freq": freq.tolist(), "spectrum": spectrum.tolist(), "touchdown": np.round(td, 4).tolist()}
 
 
 def main():
@@ -188,12 +222,18 @@ def main():
     ap.add_argument("--nominal", action="store_true", help="eval without domain randomization or pushes")
     ap.add_argument("--episodes", type=int, default=64)
     ap.add_argument("--seed", type=int, default=123)
+    ap.add_argument("--json", help="with --eval: also save the results here (for scripts/plot_smooth.py)")
     args = ap.parse_args()
     ac, cfg = load_policy(args.checkpoint)
     if args.video:
         run_video(ac, cfg, args.video)
     if args.eval:
-        run_eval(ac, cfg, args.episodes, args.seed, randomize=not args.nominal)
+        res = run_eval(ac, cfg, args.episodes, args.seed, randomize=not args.nominal)
+        if args.json:
+            import json
+
+            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json).write_text(json.dumps({"checkpoint": args.checkpoint, **res}))
     if args.viewer:
         run_viewer(ac, cfg)
         exit_after_viewer()
