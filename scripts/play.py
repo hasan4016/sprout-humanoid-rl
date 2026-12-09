@@ -124,7 +124,7 @@ def run_video(ac, cfg, out: str, fps: int = 50):
     print("wrote", out)
 
 
-def run_viewer(ac, cfg):
+def run_viewer(ac, cfg, title: str = ""):
     """Live MuJoCo window. Arrows: forward/back and turn; , . : sidestep; space: stop; P: push; Q: quit."""
     import mujoco
     import mujoco.viewer
@@ -174,7 +174,7 @@ def run_viewer(ac, cfg):
                  f"{env.base_lin_vel[0, 0]:+.2f} m/s\n{state['falls']}"),
                 (None, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT,
                  "arrows\n, .\nspace\nP\nQ", "forward / back, turn\nsidestep\nstop\npush the robot\nquit"),
-                (None, mujoco.mjtGridPos.mjGRID_TOPRIGHT, state["msg"], ""),
+                (None, mujoco.mjtGridPos.mjGRID_TOPRIGHT, title, state["msg"]),
             ])
             v.sync()
             time.sleep(max(0.0, env.dt - (time.time() - t0)))
@@ -286,7 +286,8 @@ def main():
             Path(args.json).parent.mkdir(parents=True, exist_ok=True)
             Path(args.json).write_text(json.dumps({"checkpoint": args.checkpoint or args.fauna_walk, **res}))
     if args.viewer:
-        run_viewer(ac, cfg)
+        run_viewer(ac, cfg, title="fauna-lab policy (Isaac Lab)" if args.fauna_walk
+                   else f"policy: {Path(args.checkpoint).parent.name}")
         exit_after_viewer()
     if not (args.video or args.eval or args.viewer):
         ap.error("pass --viewer, --video PATH or --eval")
